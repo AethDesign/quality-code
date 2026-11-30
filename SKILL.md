@@ -31,6 +31,8 @@ If the scope cannot be determined without guessing, return `BLOCKED` instead of 
 
 For frontend scope governed by Quality Visuals, apply the selected project baseline and read [VISUAL_AUDIT.md](references/VISUAL_AUDIT.md). A required substantial-frontend visual review is an independent gate even when code-risk classification alone would not trigger one. For a full remake, review the original request and original/final composition under that reference, not only the builder's acceptance summary. Do not load or impose unselected optional modules. Existing stricter project requirements still apply.
 
+For a material trust-boundary change, apply the security gate in the selected Code policy even when path routing gives a lower risk. Trace one legitimate action and its denied counterpart to the enforcing component. Verify both disclosure and downstream side effects. Keep any deployment assumptions explicit in the verdict.
+
 Do not load generated inventories, full test logs, unrelated maps, or the builder conversation by default.
 
 ## Audit
