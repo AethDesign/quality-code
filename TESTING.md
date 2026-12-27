@@ -12,13 +12,15 @@ Prove the CLI can bootstrap a usable project, preserve existing content during a
 | --- | --- | --- |
 | Bootstrap or upgrade overwrites content | High | Temporary-project preservation and runtime/schema/license collision tests |
 | Risk route hides a higher-risk area | High | Mixed-path fallback and parent-Git scope regression tests |
-| Failed verification looks successful | High | Failing executable and unknown-profile tests |
+| Failed verification looks successful | High | Failing executable, unknown-profile and verdict-check tests |
+| An audit covers something other than the shipped commit | High | Exact-commit scope, excluded-file and packet-match tests |
+| Edited or outdated policy goes unnoticed | Normal | `validate` warning tests |
 | Installer ships private local state | High | Allowlist distribution and retained license tests |
 | CI cannot run the advertised checks | Critical | Local equivalent; hosted matrix after publication |
 
 ## Test levels
 
-Stdlib `unittest` integration tests invoke real CLI processes with temporary directories. Pure merge/routing tests assert public invariants. Repository checks assert generated engine/schema parity and local documentation links.
+Stdlib `unittest` integration tests drive the CLI in temporary directories, in-process for speed. The project wrapper, the project-local engine copy and the installer still run as real processes. Pure merge/routing tests assert public invariants. Repository checks assert generated engine/schema parity and local documentation links.
 
 ## Test data and environment
 
@@ -46,7 +48,7 @@ Freeze equal new-client fixtures and evaluator before each native attempt; prese
 
 ## Known gaps and residual risk
 
-The installer is not transactional. It refreshes managed skill copies and writes home settings before a potential launcher collision. Path routing and agent instructions require project-specific judgment. The tool does not enforce merge protection or validate a final auditor verdict. Documentation does not claim certification or measured outcome improvement.
+The installer is not transactional. It refreshes managed skill copies and writes home settings before a potential launcher collision. Path routing and agent instructions require project-specific judgment. The tool does not enforce merge protection. `check-audit` validates a verdict's format, scope and recorded profile runs, but cannot prove that the auditor ran them. Documentation does not claim certification or measured outcome improvement.
 
 ## Independent audit gate
 

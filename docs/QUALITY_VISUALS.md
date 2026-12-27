@@ -2,7 +2,7 @@
 
 A starting frontend and landing-page baseline, informed by annotated ServiceFlow examples. It is not an exhaustive design system, an authorship detector, or evidence that the earlier benchmark designs satisfy it. Frozen benchmark outputs and grades remain unchanged.
 
-The authoritative [visual module](../assets/modules/visuals.md) supplies the rules. The [independent visual audit protocol](../references/VISUAL_AUDIT.md) defines evidence, findings and correction. [Download the instruction pack](downloads/quality-visuals-by-aethdesign.zip) or [choose a composed selection](MODULES.md).
+The authoritative [visual module](../assets/modules/visuals.md) supplies the rules. Adopted projects receive it as `.quality/visuals.md`, and agents read it only for work people can see. The [independent visual audit protocol](../references/VISUAL_AUDIT.md) defines evidence, findings and correction. [Download the instruction pack](downloads/quality-visuals-by-aethdesign.zip) or [choose a composed selection](MODULES.md).
 
 This is a working baseline. The exploratory visual trials exposed generic compositions and gaps between reviewer verdicts and design quality. They have yet to demonstrate reliable design improvement. See the [visual research and limitations](RESEARCH.md#visual-quality).
 
@@ -19,7 +19,7 @@ This is a working baseline. The exploratory visual trials exposed generic compos
 | Happy-path desktop screenshots as completion evidence | Desktop/mobile composition, relevant states and working interactions |
 | Missing ownership/privacy links or invented legal details | Accurate relevant information based on the actual business/data/deployment context |
 
-New frontends/pages and substantial redesigns require fresh independent visual review. Declare that scope with `./quality audit-packet --visual --criteria "Observable product and visual outcomes"`; instruction-only users supply the raw scope and evidence directly. Actual scope governs even when the flag is omitted. Isolated low-risk copy/static-style changes retain their focused builder lane.
+New frontends/pages and substantial redesigns require fresh independent visual review. Declare that scope with `./quality audit-packet --visual --base <start commit> --criteria "Observable product and visual outcomes"`; instruction-only users supply the raw scope and evidence directly. Actual scope governs even when the flag is omitted. Isolated low-risk copy/static-style changes retain their focused builder lane.
 
 Every observed weakness is classified as a baseline violation, justified treatment, preference or missing required evidence. Known violations cannot remain only in scoring commentary. Findings need the requirement, screen, viewport/state and observable evidence. Blocking baseline issues must be fixed, re-rendered and independently re-reviewed before completion. An average score cannot conceal blockers. Missing required render, interaction or review evidence is BLOCKED. Legal/privacy requirements depend on the actual context; agents must not fabricate business facts to clear a gate.
 

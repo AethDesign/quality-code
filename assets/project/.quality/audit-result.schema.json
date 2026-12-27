@@ -24,6 +24,7 @@
       "required": ["base", "changed_files", "acceptance_criteria"],
       "properties": {
         "base": { "type": "string", "minLength": 1 },
+        "candidate": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
         "changed_files": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },

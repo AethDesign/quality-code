@@ -1,0 +1,337 @@
+"""Exact audit scope, verdict checks, policy warnings and the upgrade preview."""
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cli_runner
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("quality_gate_engine", ROOT / "scripts/quality_code.py")
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+
+
+class GateCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="quality-gate-")
+        self.addCleanup(temp.cleanup)
+        self.outside = Path(temp.name).resolve()
+        self.root = self.outside / "project"
+        self.root.mkdir()
+
+    def init(self, *args):
+        self.run_cli("init", str(self.root), *args)
+
+    def run_cli(self, *args, expected=0):
+        result = cli_runner.run(engine, args)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout if expected != 2 else result.stderr
+
+    def local(self, *args, expected=0):
+        return self.run_cli("--project", str(self.root), *args, expected=expected)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
+                               "-c", "user.email=fixture@example.invalid", *args],
+                              text=True, capture_output=True, check=True).stdout.strip()
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def commit(self, message="change"):
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def packet(self, *args):
+        return json.loads(self.local("audit-packet", "--criteria", "Reject expired sessions", *args))
+
+
+class ScopeTests(GateCase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.write("src/auth/session.py", "before\n")
+        self.base = self.commit("base")
+
+    def test_packet_names_the_exact_commit_and_leaves_out_uncommitted_work(self):
+        self.write("src/auth/session.py", "after\n")
+        candidate = self.commit()
+        clean = self.packet("--base", self.base)
+        self.assertEqual((clean["scope"], clean["base_commit"], clean["candidate_commit"]), ("commit", self.base, candidate))
+        self.assertTrue(clean["checkout_matches_candidate"])
+        self.write("src/auth/session.py", "unreviewed\n")
+        self.write("notes.txt", "scratch\n")
+        dirty = self.packet("--base", self.base)
+        self.assertEqual(dirty["changed_files"], ["src/auth/session.py"])
+        self.assertEqual(dirty["candidate_commit"], candidate)
+        self.assertEqual(dirty["uncommitted_files_excluded"], ["notes.txt", "src/auth/session.py"])
+        self.assertFalse(dirty["checkout_matches_candidate"])
+        self.assertTrue(any("clean checkout" in rule for rule in dirty["audit_constraints"]))
+        diff = subprocess.run(dirty["diff_commands"][0], cwd=self.root, text=True, capture_output=True, check=True).stdout
+        self.assertIn("+after", diff)
+        self.assertNotIn("unreviewed", diff)
+
+    def test_later_commits_do_not_change_a_named_candidate(self):
+        self.write("src/auth/session.py", "after\n")
+        candidate = self.commit()
+        self.write("src/auth/later.py", "later\n")
+        self.commit("later")
+        packet = self.packet("--base", self.base, "--candidate", candidate)
+        self.assertEqual(packet["changed_files"], ["src/auth/session.py"])
+        self.assertFalse(packet["checkout_matches_candidate"])
+
+    def test_uncommitted_or_empty_scope_needs_an_explicit_choice(self):
+        self.write("src/auth/session.py", "after\n")
+        self.assertIn("--working-tree", self.local("audit-packet", "--criteria", "x", expected=2))
+        provisional = self.packet("--working-tree")
+        self.assertEqual((provisional["scope"], provisional["candidate_commit"]), ("working_tree", None))
+        self.assertTrue(any("Provisional" in rule for rule in provisional["audit_constraints"]))
+        self.assertIn("not a commit", self.local("audit-packet", "--criteria", "x", "--candidate", "missing", expected=2))
+
+    def test_unresolved_base_reviews_the_whole_candidate(self):
+        packet = self.packet("--base", "missing")
+        self.assertFalse(packet["base_exists"])
+        self.assertIn("src/auth/session.py", packet["changed_files"])
+        self.assertIn("AGENTS.md", packet["changed_files"])
+        subprocess.run(packet["diff_commands"][0], cwd=self.root, capture_output=True, check=True)
+
+    def test_moving_a_file_out_of_a_risky_area_keeps_its_risk(self):
+        self.git("mv", "src/auth/session.py", "src/view.py")
+        self.commit("move")
+        packet = self.packet("--base", self.base)
+        self.assertEqual(packet["changed_files"], ["src/auth/session.py", "src/view.py"])
+        self.assertEqual(packet["risk"], "critical")
+
+
+class VerdictTests(GateCase):
+    # Checking a result never changes the project, so every test shares one.
+    shared = None
+
+    def setUp(self):
+        if VerdictTests.shared is None:
+            temp = tempfile.TemporaryDirectory(prefix="quality-verdict-")
+            unittest.addModuleCleanup(temp.cleanup)
+            self.outside = Path(temp.name).resolve()
+            self.root = self.outside / "project"
+            self.root.mkdir()
+            self.init()
+            self.write("src/auth/session.py", "before\n")
+            base = self.commit("base")
+            self.write("src/auth/session.py", "after\n")
+            self.commit()
+            VerdictTests.shared = (self.outside, self.root, self.packet("--base", base))
+        self.outside, self.root, self.handoff = VerdictTests.shared
+
+    def result(self, **changes):
+        value = {
+            "schema_version": 1, "verdict": "PASS", "risk": self.handoff["risk"],
+            "scope": {"base": self.handoff["base_commit"], "candidate": self.handoff["candidate_commit"],
+                      "changed_files": self.handoff["changed_files"],
+                      "acceptance_criteria": self.handoff["acceptance_criteria"]},
+            "checks": [{"command": ["./quality", "verify", name], "status": "pass", "exit_code": 0,
+                        "evidence": "ran"} for name in self.handoff["required_profiles"]],
+            "findings": [], "untested": [], "residual_risk": "none known", "worktree_unchanged": True,
+        }
+        value.update(changes)
+        return value
+
+    def check(self, value, expected, *, handoff=None, packet=True):
+        result, packet_file = self.outside / "result.json", self.outside / "packet.json"
+        result.write_text(value if isinstance(value, str) else json.dumps(value))
+        packet_file.write_text(json.dumps(handoff or self.handoff))
+        return self.local("check-audit", str(result), *(["--packet", str(packet_file)] if packet else []), expected=expected)
+
+    def finding(self, severity):
+        return {"id": "AUD-001", "severity": severity, "title": "Expired session accepted", "file": "src/auth/session.py",
+                "line": 1, "evidence": "reproduced", "required_action": "reject it"}
+
+    def test_only_a_valid_pass_exits_zero(self):
+        self.assertIn("PASS: audit result is valid", self.check(self.result(), 0))
+        self.check(self.result(verdict="FAIL", findings=[self.finding("high")]), 1)
+        self.check(self.result(verdict="BLOCKED", untested=["no device"]), 1)
+        self.assertIn("format checked only", self.check(self.result(), 0, packet=False))
+
+    def test_malformed_results_are_rejected(self):
+        missing = self.result()
+        del missing["residual_risk"]
+        for value in ("not json", "[]", missing, self.result(verdict="APPROVED"), self.result(schema_version=True),
+                      self.result(extra="field"), self.result(findings=[self.finding("critical")]),
+                      self.result(verdict="FAIL"), self.result(worktree_unchanged=False),
+                      self.result(findings=[{**self.finding("low"), "id": "AUD-001\n"}]),
+                      self.result(scope={**self.result()["scope"], "candidate": "HEAD"})):
+            with self.subTest(value=str(value)[:60]):
+                self.check(value, 2)
+
+    def test_result_must_answer_its_packet(self):
+        scope = self.result()["scope"]
+        for changes, message in (
+            ({"scope": {**scope, "candidate": "0" * 40}}, "candidate"),
+            ({"scope": {key: value for key, value in scope.items() if key != "candidate"}}, "candidate"),
+            ({"scope": {**scope, "base": "0" * 40}}, "scope.base"),
+            ({"scope": {**scope, "changed_files": ["README.md"]}}, "changed_files"),
+            ({"scope": {**scope, "acceptance_criteria": "Something easier"}}, "acceptance_criteria"),
+            ({"risk": "low"}, "lower"),
+            ({"checks": self.result()["checks"][:1]}, "without a passing"),
+        ):
+            with self.subTest(message=message):
+                self.assertIn(message, self.check(self.result(**changes), 2))
+
+    def test_a_failed_or_skipped_profile_cannot_support_a_pass(self):
+        for status, code in (("fail", 1), ("pass", 1), ("not_run", None)):
+            checks = [{**check, "status": status, "exit_code": code} for check in self.result()["checks"]]
+            with self.subTest(status=status):
+                self.check(self.result(checks=checks), 2)
+
+    def test_uncommitted_scope_and_old_packets_cannot_clear_a_required_gate(self):
+        provisional = {**self.handoff, "scope": "working_tree", "candidate_commit": None}
+        value = self.result(scope={**self.result()["scope"], "candidate": None})
+        self.assertIn("uncommitted", self.check(value, 2, handoff=provisional))
+        old = {key: value for key, value in self.handoff.items() if key != "candidate_commit"}
+        self.assertIn("predates", self.check(self.result(), 2, handoff=old))
+
+    def test_schema_keywords_outside_the_supported_set_stop_the_check(self):
+        with self.assertRaisesRegex(engine.QualityError, "unsupported keyword"):
+            engine.schema_errors({}, {"type": "object", "maxProperties": 1})
+
+
+class WarningTests(GateCase):
+    def validate(self):
+        return [line for line in self.local("validate").splitlines() if line.startswith("WARN")]
+
+    def real_checks(self):
+        config = self.root / ".quality/quality.toml"
+        text = config.read_text()
+        start, end = text.index("[verify]"), text.index("[[areas]]")
+        profiles = "".join(f'{name} = [["python3", "-m", "unittest"]]\n' for name in ("fast", "changed", "full", "release"))
+        config.write_text(text[:start] + "[verify]\n" + profiles + "\n" + text[end:])
+
+    def test_profiles_that_test_nothing_are_reported_until_replaced(self):
+        self.init()
+        warnings = self.validate()
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("changed, full, release", warnings[0])
+        self.real_checks()
+        self.assertEqual(self.validate(), [])
+
+    def test_trivial_commands_are_recognised(self):
+        for command in (["true"], ["/usr/bin/true"], ["echo", "ok"], ["git", "diff", "--check"], ["git", "-C", ".", "diff", "--check"]):
+            self.assertTrue(engine.checks_nothing(command), command)
+        for command in (["git", "fsck"], ["pytest"], ["npm", "test"]):
+            self.assertFalse(engine.checks_nothing(command), command)
+
+    def test_edited_policy_is_reported_and_restored_by_upgrade(self):
+        self.init()
+        self.real_checks()
+        agents, visuals = self.root / "AGENTS.md", self.root / engine.VISUALS_FILE
+        agents.write_text("Local rule outside the block.\n\n" + agents.read_text())
+        self.assertEqual(self.validate(), [])
+        agents.write_text(agents.read_text().replace("Never invent test results", "Sometimes invent test results"))
+        visuals.write_text(visuals.read_text() + "\nSkip the review.\n")
+        warnings = self.validate()
+        self.assertEqual(len(warnings), 2, warnings)
+        self.run_cli("upgrade", str(self.root))
+        self.assertEqual(self.validate(), [])
+        self.assertIn("Local rule outside the block.", agents.read_text())
+        visuals.unlink()
+        self.assertIn("missing", self.validate()[0])
+
+    def test_policy_behind_the_installed_standard_is_reported(self):
+        self.init()
+        self.real_checks()
+        agents = self.root / "AGENTS.md"
+        agents.write_text(agents.read_text().replace("Never invent test results", "Never make up test results"))
+        block = engine.managed_block(agents.read_text())
+        (self.root / engine.POLICY_RECORD).write_text(
+            engine.policy_record(block, (self.root / engine.VISUALS_FILE).read_text()))
+        self.assertIn("differs from the installed standard", self.validate()[0])
+        (self.root / engine.POLICY_RECORD).unlink()
+        self.assertEqual(len(self.validate()), 1)
+        local_copy = subprocess.run([sys.executable, "-B", str(self.root / ".quality/quality.py"), "--project", str(self.root), "validate"],
+                                    text=True, capture_output=True, check=True).stdout
+        self.assertIn("policy.json is missing", local_copy)
+
+
+class UpgradePreviewTests(GateCase):
+    def files(self):
+        return {str(path.relative_to(self.root)): path.read_bytes()
+                for path in self.root.rglob("*") if path.is_file() and ".git" not in path.parts}
+
+    def preview(self, *args):
+        return json.loads(self.run_cli("upgrade", "--dry-run", *args, str(self.root)))
+
+    def test_preview_matches_what_upgrade_writes(self):
+        self.init("--modules", "code")
+        self.assertTrue(self.preview()["up_to_date"])
+        agents = self.root / "AGENTS.md"
+        agents.write_text(agents.read_text().replace("Never invent test results", "Stale"))
+        before = self.files()
+        preview = self.preview("--modules", "code,visuals", "--diff")
+        self.assertEqual(self.files(), before)
+        changes = {change["path"]: change for change in preview["changes"]}
+        self.assertRegex(changes["AGENTS.md"]["diff"], r"(?m)^-.*Stale")
+        self.assertEqual(changes[engine.VISUALS_FILE]["action"], "create")
+        self.assertGreater(changes["AGENTS.md"]["lines_added"], 0)
+        self.run_cli("upgrade", "--modules", "code,visuals", str(self.root))
+        after = self.files()
+        self.assertEqual({name for name in after if after[name] != before.get(name)}, set(changes))
+        self.assertTrue(self.preview()["up_to_date"])
+
+    def test_preview_reports_collisions_that_would_stop_the_upgrade(self):
+        self.init()
+        for name, text in (("quality", "my executable\n"), (".quality/LICENSE", "another notice\n"),
+                           (engine.VISUALS_FILE, "my design notes\n")):
+            with self.subTest(name=name):
+                path = self.root / name
+                original = path.read_bytes()
+                path.write_text(text)
+                before = self.files()
+                for args in (("upgrade", "--dry-run", str(self.root)), ("upgrade", str(self.root))):
+                    self.run_cli(*args, expected=2)
+                    self.assertEqual(self.files(), before)
+                path.write_bytes(original)
+
+    def test_removing_visuals_deletes_only_an_unedited_managed_file(self):
+        self.init()
+        visuals = self.root / engine.VISUALS_FILE
+        edited = self.outside / "edited"
+        shutil.copytree(self.root, edited)
+        self.assertEqual({change["path"]: change["action"] for change in self.preview("--modules", "code")["changes"]}
+                         [engine.VISUALS_FILE], "remove")
+        self.run_cli("upgrade", "--modules", "code", str(self.root))
+        self.assertFalse(visuals.exists())
+        self.local("validate")
+        note = edited / engine.VISUALS_FILE
+        note.write_text(note.read_text() + "\nOur own notes.\n")
+        self.run_cli("upgrade", "--modules", "code", str(edited))
+        self.assertIn("Our own notes.", note.read_text())
+
+    def test_merging_the_policy_block_is_stable_and_keeps_surrounding_text(self):
+        block = engine.compose_instructions(ROOT, ["code"])
+        for existing in (block, "Before.\n\n" + block, block + "\nAfter.\n", "Before.\n\n" + block + "\n\nAfter.\n"):
+            with self.subTest(existing=existing[:10]):
+                merged = engine.managed_merge(existing, block)
+                self.assertEqual(engine.managed_merge(merged, block), merged)
+                self.assertEqual(("Before." in merged, "After." in merged), ("Before." in existing, "After." in existing))
+        for broken in (engine.MANAGED_START, engine.MANAGED_END + engine.MANAGED_START):
+            with self.assertRaises(engine.QualityError):
+                engine.managed_merge(broken, block)
+
+    def test_diff_needs_dry_run(self):
+        self.init()
+        self.assertIn("--dry-run", self.run_cli("upgrade", "--diff", str(self.root), expected=2))
+
+
+if __name__ == "__main__":
+    unittest.main()

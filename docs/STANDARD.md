@@ -29,7 +29,7 @@ For defects, demonstrate that the regression test detects the faulty behavior. D
 
 ## 5. Gate higher-risk work independently
 
-Finish builder verification, then generate an audit packet with acceptance criteria and a clear Git base. The packet routes the auditor to the changed files, map sections, tests, and required profiles. Read untracked files explicitly: a Git diff does not include their contents.
+Finish builder verification, commit, then generate an audit packet with acceptance criteria and the commit the task started from. The packet names the exact base and candidate commits and routes the auditor to the changed files, map sections, tests, and required profiles. Uncommitted work is left out and listed.
 
 A fresh auditor treats builder conclusions as untrusted, reproduces checks, remains read-only, and continues the full in-scope audit after the first finding. Use [the audit protocol](../references/AUDIT_PROTOCOL.md) and [testing reference](../references/TESTING.md).
 
@@ -47,7 +47,7 @@ Adoption preserves existing project text and refuses unmanaged wrapper and pre-e
 
 ## Scope and limitations
 
-This is an engineering workflow, not a certification or a security boundary. Instructions rely on agent cooperation. Path routes need maintenance; bootstrap detection cannot judge test quality. The CLI does not launch auditors, validate final verdict files, or enforce a merge gate. Configure your own repository protections and human review where needed.
+This is an engineering workflow, not a certification or a security boundary. Instructions rely on agent cooperation. Path routes need maintenance; bootstrap detection cannot judge test quality. `check-audit` validates a verdict file against its packet, but the CLI does not launch auditors, prove what an auditor ran, or enforce a merge gate. Configure your own repository protections and human review where needed.
 
 ## Quality Visuals
 

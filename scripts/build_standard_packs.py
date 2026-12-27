@@ -160,7 +160,7 @@ def build(output_dir: Path, modules: str | None = None) -> list[Path]:
     output_paths = []
     for _, destination, selected in destinations:
         files = {
-            "AGENTS.md": engine.compose_instructions(root, selected).encode("utf-8"),
+            "AGENTS.md": engine.compose_instructions(root, selected, inline_visuals=True).encode("utf-8"),
             "LICENSE": license_path.read_bytes(),
             "README.md": _readme(selected).encode("utf-8"),
         }

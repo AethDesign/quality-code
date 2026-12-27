@@ -15,7 +15,7 @@ Obtain:
 
 - repository or project root
 - acceptance criteria
-- Git base or explicit diff scope
+- the exact base and candidate commits, or an explicit diff scope when Git is unavailable
 - generated audit packet, when the project provides `./quality audit-packet`
 
 If the scope cannot be determined without guessing, return `BLOCKED` instead of widening it silently.
@@ -61,4 +61,4 @@ Never convert unavailable testing into `PASS`. Never use confidence language as 
 
 ## Output
 
-Return one JSON object conforming to [audit-result.schema.json](assets/project/.quality/audit-result.schema.json). Keep findings evidence-first and concise. Include file and line when available, the exact check or reproduction, required action, untested areas, and residual risk.
+Return one JSON object conforming to [audit-result.schema.json](assets/project/.quality/audit-result.schema.json). Keep findings evidence-first and concise. Set `scope.candidate` to the packet's `candidate_commit`. Include file and line when available, the exact check or reproduction, required action, untested areas, and residual risk.

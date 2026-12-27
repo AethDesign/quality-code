@@ -26,11 +26,11 @@ Require:
 
 - project root
 - explicit acceptance criteria
-- Git base, commit range, or named changed files
+- the packet's `base_commit` and `candidate_commit`, or named changed files when Git is unavailable
 - `MAP.md`, project `TESTING.md`, and `.quality/quality.toml` when present
-- audit packet from `./quality audit-packet --criteria "..."`
+- audit packet from `./quality audit-packet --base <start commit> --criteria "..."`
 
-If Git is unavailable, audit only an explicit file set and report the lost history/diff evidence as residual risk. If scope is ambiguous, return `BLOCKED`.
+If Git is unavailable, audit only an explicit file set and report the lost history/diff evidence as residual risk. If scope is ambiguous, return `BLOCKED`. If the packet says `checkout_matches_candidate` is false, run every check in a clean checkout of `candidate_commit`. A packet with `scope` set to `working_tree` is provisional: report findings, but it cannot clear a required gate.
 
 ## Procedure
 
@@ -93,4 +93,4 @@ After remediation, audit the new diff plus the prior findings. Reproduce the rel
 
 ## Output discipline
 
-Return one object matching the project audit-result schema. Findings must be evidence-first, ordered by severity, and free of general praise or implementation narration. If there are no findings, return an empty findings list rather than inventing reassurance.
+Return one object matching the project audit-result schema. Copy `base`, `candidate_commit` (as `scope.candidate`), `changed_files` and `acceptance_criteria` from the packet, and record each profile run as the command you executed, such as `["./quality", "verify", "full"]`. The requester checks the result with `./quality check-audit`. Findings must be evidence-first, ordered by severity, and free of general praise or implementation narration. If there are no findings, return an empty findings list rather than inventing reassurance.

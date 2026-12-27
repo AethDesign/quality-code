@@ -40,7 +40,7 @@ class FakeEngine:
             raise ValueError("unknown module")
         return [name for name in self.MODULE_NAMES if name in requested]
 
-    def compose_instructions(self, _master: Path, modules: list[str]) -> str:
+    def compose_instructions(self, _master: Path, modules: list[str], *, inline_visuals: bool = False) -> str:
         return "FOUNDATION ONCE\n" + "".join(f"MODULE:{name}\n" for name in modules)
 
 
@@ -147,7 +147,7 @@ class CanonicalEnginePackTests(unittest.TestCase):
                 with zipfile.ZipFile(path) as archive:
                     self.assertEqual(archive.namelist(), list(builder.ENTRY_NAMES))
                     agents = archive.read("AGENTS.md").decode("utf-8")
-                    self.assertEqual(agents, engine.compose_instructions(root, modules))
+                    self.assertEqual(agents, engine.compose_instructions(root, modules, inline_visuals=True))
                     self.assertEqual(agents.count("## Shared quality foundation"), 1)
                     for module in engine.MODULE_NAMES:
                         heading = {

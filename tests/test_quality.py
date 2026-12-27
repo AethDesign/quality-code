@@ -8,6 +8,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cli_runner
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -30,8 +33,7 @@ class QualityIntegrationTests(unittest.TestCase):
         self.project.mkdir()
 
     def cli(self, *args, expected=0):
-        result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/quality_code.py'), *args],
-                                text=True, capture_output=True)
+        result = cli_runner.run(engine, args)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
@@ -44,6 +46,9 @@ class QualityIntegrationTests(unittest.TestCase):
     def test_init_creates_valid_local_project(self):
         self.init()
         self.local('validate')
+        # The generated wrapper is the entry point projects actually use.
+        wrapper = subprocess.run([str(self.project / 'quality'), 'validate'], text=True, capture_output=True)
+        self.assertEqual(wrapper.returncode, 0, wrapper.stdout + wrapper.stderr)
         self.assertTrue((self.project / '.git').is_dir())
         self.assertEqual((self.project / '.quality/quality.py').read_bytes(),
                          (ROOT / 'scripts/quality_code.py').read_bytes())
@@ -120,7 +125,10 @@ class QualityIntegrationTests(unittest.TestCase):
                         "commit", "--quiet", "-m", "Fixture baseline"], cwd=parent, check=True)
         auth.write_text("# after\n")
         sibling.write_text("after\n")
-        result = json.loads(self.local("audit-packet", "--criteria", "Reject expired sessions").stdout)
+        base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=parent, text=True, capture_output=True, check=True).stdout.strip()
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "--quiet", "-am", "Fixture change"], cwd=parent, check=True)
+        result = json.loads(self.local("audit-packet", "--base", base, "--criteria", "Reject expired sessions").stdout)
         self.assertEqual(result["changed_files"], ["src/auth/session.py"])
         self.assertEqual(result["risk"], "critical")
         self.assertEqual(set(result["required_profiles"]), {"full", "release"})
@@ -130,7 +138,8 @@ class QualityIntegrationTests(unittest.TestCase):
         self.assertNotIn("sibling.txt", diff)
         (self.project / "new.txt").write_text("new\n")
         (parent / "unrelated.txt").write_text("unrelated\n")
-        result = json.loads(self.local("audit-packet", "--criteria", "Reject expired sessions").stdout)
+        result = json.loads(self.local("audit-packet", "--working-tree", "--base", base,
+                                       "--criteria", "Reject expired sessions").stdout)
         self.assertEqual(result["untracked_files_to_read"], ["new.txt"])
 
     def test_runtime_and_license_collisions_preserve_every_file(self):
@@ -157,7 +166,7 @@ class QualityIntegrationTests(unittest.TestCase):
         self.init()
         (self.project / 'src/auth').mkdir(parents=True)
         (self.project / 'src/auth/session.py').write_text('# synthetic fixture\n')
-        result = json.loads(self.local('audit-packet', '--criteria', 'Reject expired sessions').stdout)
+        result = json.loads(self.local('audit-packet', '--working-tree', '--criteria', 'Reject expired sessions').stdout)
         self.assertEqual(result['risk'], 'critical')
         self.assertEqual(result['acceptance_criteria'], 'Reject expired sessions')
         self.assertIn('src/auth/session.py', result['untracked_files_to_read'])
@@ -165,8 +174,14 @@ class QualityIntegrationTests(unittest.TestCase):
 
     def test_normal_packet_requires_explicit_force(self):
         self.init()
-        self.local('audit-packet', '--criteria', 'A visible change', expected=2)
-        result = json.loads(self.local('audit-packet', '--force', '--criteria', 'A visible change').stdout)
+        # A fresh project has only bootstrap files; route them as ordinary paths.
+        config = self.project / '.quality/quality.toml'
+        config.write_text(config.read_text().split('[[areas]]')[0] +
+                          '[[areas]]\nname = "default"\npaths = ["**"]\nrisk = "normal"\nfallback = true\n'
+                          'map_sections = ["Product boundary"]\n')
+        refused = self.local('audit-packet', '--working-tree', '--criteria', 'A visible change', expected=2)
+        self.assertIn('--force', refused.stderr)
+        result = json.loads(self.local('audit-packet', '--working-tree', '--force', '--criteria', 'A visible change').stdout)
         self.assertTrue(result['audit_forced'])
 
     def test_empty_criteria_rejected(self):

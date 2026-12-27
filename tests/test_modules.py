@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cli_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "quality_code.py"
@@ -31,8 +33,7 @@ class ModuleCompositionTests(unittest.TestCase):
         self.root.mkdir()
 
     def cli(self, *args, expected=0):
-        result = subprocess.run([sys.executable, "-B", str(SCRIPT), *args],
-                                text=True, capture_output=True)
+        result = cli_runner.run(engine, args)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
@@ -42,6 +43,16 @@ class ModuleCompositionTests(unittest.TestCase):
     def snapshot(self):
         return {path.relative_to(self.root): path.read_bytes()
                 for path in self.root.rglob("*") if path.is_file() and ".git" not in path.parts}
+
+    def commit_all(self, message):
+        """Commit everything and return the previous commit, or None for the first one."""
+        run = lambda *args: subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
+                                            "-c", "user.email=fixture@example.invalid", *args],
+                                           text=True, capture_output=True)
+        before = run("rev-parse", "--verify", "--quiet", "HEAD").stdout.strip() or None
+        run("add", "--all").check_returncode()
+        run("commit", "--quiet", "-m", message).check_returncode()
+        return before
 
     def budget_map(self, *, omit=()):
         sections = [
@@ -75,15 +86,17 @@ class ModuleCompositionTests(unittest.TestCase):
     def test_compose_single_pair_and_all_in_canonical_order(self):
         module_dir = ROOT / "assets" / "modules"
         foundation = (module_dir / "foundation.md").read_text().strip()
-        for selected in (["code"], ["visuals"], ["code", "visuals"]):
-            with self.subTest(selected=selected):
-                result = engine.compose_instructions(ROOT, selected)
+        for selected, inline in ((selected, inline) for selected in (["code"], ["visuals"], ["code", "visuals"])
+                                 for inline in (False, True)):
+            with self.subTest(selected=selected, inline=inline):
+                result = engine.compose_instructions(ROOT, selected, inline_visuals=inline)
                 self.assertEqual(result.count(engine.MANAGED_START), 1)
                 self.assertEqual(result.count(engine.MANAGED_END), 1)
                 self.assertEqual(result.count(foundation), 1)
                 last_position = -1
                 for name in engine.MODULE_NAMES:
-                    fragment = (module_dir / f"{name}.md").read_text().strip()
+                    source = "visuals-summary" if name == "visuals" and not inline else name
+                    fragment = (module_dir / f"{source}.md").read_text().strip()
                     if name in selected:
                         position = result.index(fragment)
                         self.assertGreater(position, last_position)
@@ -178,7 +191,8 @@ class ModuleCompositionTests(unittest.TestCase):
         self.assertIn("[custom]\nkeep = true", config_text)
         agents = (self.root / "AGENTS.md").read_text()
         self.assertNotIn((ROOT / "assets/modules/code.md").read_text().strip(), agents)
-        self.assertIn((ROOT / "assets/modules/visuals.md").read_text().strip(), agents)
+        self.assertIn((ROOT / "assets/modules/visuals-summary.md").read_text().strip(), agents)
+        self.assertEqual((self.root / engine.VISUALS_FILE).read_bytes(), (ROOT / "assets/modules/visuals.md").read_bytes())
 
     def test_legacy_upgrade_defaults_to_all_without_config_rewrite(self):
         self.cli("init", str(self.root), "--modules", "code")
@@ -189,8 +203,9 @@ class ModuleCompositionTests(unittest.TestCase):
         self.cli("upgrade", str(self.root))
         self.assertNotIn("quality_modules", self.config())
         self.assertEqual(config_path.read_bytes(), before_config)
-        self.assertIn((ROOT / "assets/modules/visuals.md").read_text().strip(),
+        self.assertIn((ROOT / "assets/modules/visuals-summary.md").read_text().strip(),
                       (self.root / "AGENTS.md").read_text())
+        self.assertTrue((self.root / engine.VISUALS_FILE).is_file())
 
     def test_upgrade_preserves_1300_word_map_when_optional_sections_would_exceed_budget(self):
         self.cli("init", str(self.root), "--modules", "code")
@@ -272,20 +287,25 @@ class ModuleCompositionTests(unittest.TestCase):
         (self.root / "src/view.css").write_text("/* scoped change */\n")
         result = json.loads(subprocess.run(
             [sys.executable, "-B", str(self.root / ".quality/quality.py"), "--project", str(self.root),
-             "audit-packet", "--force", "--criteria", "Report selected policy"],
+             "audit-packet", "--working-tree", "--force", "--criteria", "Report selected policy"],
             text=True, capture_output=True, check=True).stdout)
         self.assertEqual(result["quality_modules"]["selected"], ["visuals"])
         policy = result["quality_modules"]["visual_policy"]
         self.assertTrue(policy["available"])
-        self.assertIn("Content and composition", policy["requirements"])
+        self.assertEqual(policy["source"], engine.VISUALS_FILE)
+        self.assertNotIn("requirements", policy)
         self.assertIn("CSS filename alone does not establish that scope", policy["applicability"])
 
     def test_visual_scope_requests_independent_gate_without_changing_risk(self):
         self.cli("init", str(self.root), "--modules", "visuals")
         (self.root / "src").mkdir()
         (self.root / "src/view.css").write_text("/* substantial new UI */\n")
-        result = json.loads(self.cli("--project", str(self.root), "audit-packet", "--visual",
+        self.commit_all("bootstrap")
+        (self.root / "src/view.css").write_text("/* revised substantial UI */\n")
+        base = self.commit_all("change the interface")
+        result = json.loads(self.cli("--project", str(self.root), "audit-packet", "--visual", "--base", base,
                                      "--criteria", "Review the new user interface").stdout)
+        self.assertIn("Content and composition", result["quality_modules"]["visual_policy"]["requirements"])
         self.assertEqual(result["risk"], "normal")
         self.assertTrue(result["independent_audit_required"])
         self.assertTrue(result["visual_review_required"])
@@ -294,8 +314,9 @@ class ModuleCompositionTests(unittest.TestCase):
         self.cli("init", str(self.root), "--modules", "code")
         (self.root / "src").mkdir()
         (self.root / "src/view.css").write_text("/* change */\n")
-        self.cli("--project", str(self.root), "audit-packet", "--visual",
-                 "--criteria", "Review the new user interface", expected=2)
+        refused = self.cli("--project", str(self.root), "audit-packet", "--working-tree", "--visual",
+                           "--criteria", "Review the new user interface", expected=2)
+        self.assertIn("visuals", refused.stderr.lower())
 
 
 if __name__ == "__main__":

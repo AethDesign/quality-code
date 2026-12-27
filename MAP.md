@@ -16,7 +16,7 @@ AethDesign maintains the standard and public edition. `scripts/` owns behavior; 
 
 ## Contracts and state
 
-CLI subcommands: init, adopt, upgrade, validate, verify, context, audit-packet. TOML configuration version 1, standard version 3. Audit result schema version 1. Optional `quality_modules` selects policy; absent means all. Explicit selection replaces; unflagged upgrade preserves. One managed block/foundation per composition. `audit-packet --visual` declares the selected visual gate without altering code risk. Project instructions preserve unmanaged text; map/testing merges preserve existing sections. Installer updates home configuration and creates a checkout-linked launcher.
+CLI subcommands: init, adopt, upgrade, validate, verify, context, audit-packet, check-audit. TOML configuration version 1, standard version 3. Audit result schema version 1. Optional `quality_modules` selects policy; absent means all. Explicit selection replaces; unflagged upgrade preserves. One managed block/foundation per composition. `audit-packet` binds a review to exact base and candidate commits; `--working-tree` packets are provisional. `check-audit` validates a verdict against its packet. `.quality/visuals.md` holds the on-demand visual baseline and `.quality/policy.json` the checksums `validate` uses to report edited policy. `audit-packet --visual` declares the selected visual gate without altering code risk. Project instructions preserve unmanaged text; map/testing merges preserve existing sections. Installer updates home configuration and creates a checkout-linked launcher.
 
 ## Security, privacy, and safety
 

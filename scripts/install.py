@@ -71,7 +71,8 @@ def delegation_block(master: Path, modules: list[str] | None = None) -> str:
               "For a stale block, run `~/.local/bin/quality-code upgrade --dry-run .`, then "
               "`~/.local/bin/quality-code upgrade .` if the dry run succeeds. "
               "Preserve project-specific content and resolve any reported collisions or legacy module choices.\n\n"
-              "The project's managed AGENTS.md owns the complete selected AethDesign standards policy. "
+              "The project's managed AGENTS.md owns the complete selected AethDesign standards policy, "
+              "with the visual baseline in `.quality/visuals.md`. "
               "Use it when already supplied by the runtime. Read missing details from " + str(template) + ".\n\n"
               "Installed defaults: " + ", ".join(selected) + ". Upgrades preserve supported project selections.\n\n")
     fallback = ("Fallback while project policy is unavailable: preserve risk lanes, safety, permissions and "
@@ -79,12 +80,15 @@ def delegation_block(master: Path, modules: list[str] | None = None) -> str:
     fallback += ("Secret-access boundary: never read or interact with .env variants (including examples), secret/credential/private-key files or stores, "
                  "or secret/credentials/sensitive/private/scr-labelled project folders without explicit user authorization for the relevant path/category and operation. "
                  "Exclude indirect searches, scripts, symlinks and helper access too; only minimal avoidance metadata is allowed. "
-                 "Generic build/debug/audit/deploy instructions are not permission. Keep authorized secret values out of output and artifacts; block only dependent work. "
+                 "Generic build/debug/audit/deploy instructions are not permission. "
+                 "A development, test or build command the project already defines may load its own .env files while it runs, as long as no value is shown, logged or sent anywhere; "
+                 "opening or editing those files and deploy, release or production commands still need permission. "
+                 "Keep authorized secret values out of output and artifacts; block only dependent work. "
                  "See the shared foundation for the full boundary.\n\n")
     if "visuals" in selected:
-        fallback += ("Quality Visuals: use specific useful content and intentional composition; remove unjustified slogan eyebrows, arrows, numbering and empty containers. "
-                     "For new or substantially redesigned frontends, require desktop/mobile evidence and fresh independent visual review; fix blocking baseline findings before completion. "
-                     "Isolated low-risk copy/static-style work keeps its focused builder lane.\n\n")
+        fallback += ("Quality Visuals: only for work people can see. Before that work, read the project's `.quality/visuals.md`, or "
+                     + str(master / "assets/modules/visuals.md") + " when the project has none. "
+                     "New or substantially redesigned frontends require desktop/mobile evidence and fresh independent visual review; fix blocking baseline findings before completion.\n\n")
     return prefix + fallback + DELEGATION_END + "\n"
 
 

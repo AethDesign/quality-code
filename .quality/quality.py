@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import difflib
 import fnmatch
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -39,6 +41,9 @@ REQUIRED_PROJECT_FILES = (
 MANAGED_START = "<!-- quality-code:start -->"
 MANAGED_END = "<!-- quality-code:end -->"
 CLAUDE_IMPORT = "@AGENTS.md"
+VISUALS_HEADING = "## Quality Visuals by AethDesign"
+VISUALS_FILE = ".quality/visuals.md"
+POLICY_RECORD = ".quality/policy.json"
 
 
 class QualityError(RuntimeError):
@@ -131,8 +136,13 @@ def project_modules(config: dict[str, Any]) -> list[str]:
     return configured_modules(config) if "quality_modules" in config else list(ALL_MODULES)
 
 
-def compose_instructions(master: Path, modules: list[str]) -> str:
-    """Compose the shared foundation and selected module fragments as one managed block."""
+def compose_instructions(master: Path, modules: list[str], *, inline_visuals: bool = False) -> str:
+    """Compose the shared foundation and selected module fragments as one managed block.
+
+    Projects get a short Visuals section that points to VISUALS_FILE, so work with no
+    visible result does not load the full baseline. Instruction-only packs have no
+    second file and ask for the full text inline.
+    """
     if not isinstance(modules, list) or not all(isinstance(name, str) for name in modules):
         raise QualityError("instruction modules must be a list of module names")
     if not modules:
@@ -142,13 +152,14 @@ def compose_instructions(master: Path, modules: list[str]) -> str:
     expected_headings = {
         "foundation": "## Shared quality foundation",
         "code": "## Quality Code by AethDesign",
-        "visuals": "## Quality Visuals by AethDesign",
+        "visuals": VISUALS_HEADING,
     }
     names = ["foundation", *(name for name in MODULE_NAMES if name in selected)]
     fragments: list[str] = []
     for name in names:
+        source = "visuals-summary" if name == "visuals" and not inline_visuals else name
         try:
-            fragment = (folder / f"{name}.md").read_text(encoding="utf-8").strip()
+            fragment = (folder / f"{source}.md").read_text(encoding="utf-8").strip()
         except OSError as exc:
             raise QualityError(f"cannot read quality instruction module {name!r}: {exc}") from exc
         heading = expected_headings[name]
@@ -159,6 +170,106 @@ def compose_instructions(master: Path, modules: list[str]) -> str:
         fragments.append(fragment)
     content = "\n\n".join(fragment for fragment in fragments if fragment)
     return f"{MANAGED_START}\n{content}\n{MANAGED_END}\n"
+
+
+def visuals_baseline(master: Path) -> str:
+    path = master / "assets" / "modules" / "visuals.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise QualityError(f"cannot read the visual baseline: {exc}") from exc
+    if not text.startswith(VISUALS_HEADING + "\n"):
+        raise QualityError("the visual baseline is malformed")
+    return normalized(text)
+
+
+def normalized(text: str) -> str:
+    return text.rstrip() + "\n"
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(normalized(text).encode("utf-8")).hexdigest()
+
+
+def managed_block(text: str) -> str | None:
+    start = text.find(MANAGED_START)
+    end = text.find(MANAGED_END, start)
+    return None if start < 0 or end < 0 else text[start:end + len(MANAGED_END)]
+
+
+def policy_record(block: str, visuals: str | None) -> str:
+    """Record what the toolkit wrote, so validate can notice later edits."""
+    return json.dumps({
+        "schema_version": 1,
+        "agents_block_sha256": digest(block.strip()),
+        "visuals_sha256": digest(visuals) if visuals is not None else None,
+    }, indent=2) + "\n"
+
+
+def read_policy_record(root: Path) -> dict[str, Any] | None:
+    path = root / POLICY_RECORD
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def policy_warnings(root: Path, config: dict[str, Any]) -> list[str]:
+    """Report managed policy that was edited, or that is behind the installed standard."""
+    agents_path = root / "AGENTS.md"
+    block = managed_block(agents_path.read_text(encoding="utf-8")) if agents_path.is_file() else None
+    if block is None:
+        return []  # validate already reports a missing block as an error
+    modules = project_modules(config)
+    visuals_path = root / VISUALS_FILE
+    visuals = visuals_path.read_text(encoding="utf-8") if visuals_path.is_file() else None
+    record = read_policy_record(root)
+    warnings: list[str] = []
+    if record is not None:
+        if record.get("agents_block_sha256") != digest(block):
+            warnings.append("the managed block in AGENTS.md was edited; keep project rules outside the block, "
+                            "then run quality-code upgrade to restore it")
+        if "visuals" in modules and visuals is None:
+            warnings.append(f"{VISUALS_FILE} is missing; run quality-code upgrade to restore it")
+        elif "visuals" in modules and record.get("visuals_sha256") != digest(visuals or ""):
+            warnings.append(f"{VISUALS_FILE} was edited; run quality-code upgrade to restore it")
+    if warnings:
+        return warnings
+    try:
+        master = find_master_root()
+    except QualityError:
+        master = None  # The project-local copy has no master text to compare with.
+    if master is not None:
+        current = (block == compose_instructions(master, modules).strip()
+                   and ("visuals" not in modules or (visuals is not None and normalized(visuals) == visuals_baseline(master))))
+        if not current:
+            return ["the managed policy differs from the installed standard; run quality-code upgrade --dry-run"]
+    if record is None:
+        return [f"{POLICY_RECORD} is missing, so edits to the managed policy cannot be detected; run quality-code upgrade"]
+    return []
+
+
+def checks_nothing(command: list[str]) -> bool:
+    """True for commands that cannot fail because of a behavior defect."""
+    name = Path(command[0]).name
+    return name in {"true", ":", "echo", "printf"} or (name == "git" and "diff" in command and "--check" in command)
+
+
+def empty_profile_warnings(config: dict[str, Any], profiles: dict[str, list[list[str]]],
+                           areas: list[dict[str, Any]]) -> list[str]:
+    """Find profiles that behavior changes rely on but that run no real check."""
+    by_risk = config.get("audit", {}).get("required_profiles_by_risk", {})
+    required = [name for risk in RISK_ORDER if risk != "low" for name in by_risk.get(risk, [])]
+    required += [name for area in areas for name in area.get("required_profiles", [])]
+    empty = [name for name in unique_strings(required)
+             if name in profiles and all(checks_nothing(command) for command in profiles[name])]
+    if not empty:
+        return []
+    return [f"verify profile(s) {', '.join(empty)} test nothing beyond whitespace; "
+            "add the project's real checks to .quality/quality.toml"]
 
 
 def headings(markdown: str) -> set[str]:
@@ -276,6 +387,8 @@ def validate(root: Path, config: dict[str, Any]) -> None:
 
     if errors:
         raise QualityError("validation failed:\n- " + "\n- ".join(errors))
+    for warning in [*policy_warnings(root, config), *empty_profile_warnings(config, profiles, areas)]:
+        print(f"WARN: {warning}")
     print(f"PASS: {root} quality standard is valid")
 
 
@@ -313,19 +426,60 @@ def unique_strings(values: list[str]) -> list[str]:
     return list(dict.fromkeys(value for value in values if value))
 
 
-def base_exists(root: Path, base: str) -> bool:
-    return git(root, "rev-parse", "--verify", "--quiet", base, check=False).returncode == 0
+def commit_id(root: Path, ref: str) -> str | None:
+    result = git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}", check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
-def changed_files(root: Path, base: str) -> tuple[list[str], bool, list[str]]:
-    has_base = base_exists(root, base)
-    if has_base:
-        tracked = git(root, "diff", "--relative", "--name-only", "-z", "--diff-filter=ACMRD",
-                      base, "--", ".").stdout.split("\0")
-    else:
-        tracked = git(root, "ls-files", "--cached", "-z", "--", ".").stdout.split("\0")
-    untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", ".").stdout.split("\0")
-    return sorted(set(filter(None, [*tracked, *untracked]))), has_base, sorted(filter(None, untracked))
+def listed(output: str) -> list[str]:
+    return sorted(set(filter(None, output.split("\0"))))
+
+
+def name_diff(root: Path, *revisions: str) -> list[str]:
+    # Without rename detection both sides of a move are listed, so moving a file
+    # out of a high-risk area cannot hide that area.
+    return listed(git(root, "diff", "--relative", "--no-ext-diff", "--no-renames", "--name-only", "-z",
+                      *revisions, "--", ".").stdout)
+
+
+def uncommitted_files(root: Path) -> list[str]:
+    tracked = name_diff(root, "HEAD") if commit_id(root, "HEAD") else listed(
+        git(root, "ls-files", "--cached", "-z", "--", ".").stdout)
+    return sorted({*tracked, *untracked_files(root)})
+
+
+def untracked_files(root: Path) -> list[str]:
+    return listed(git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", ".").stdout)
+
+
+def audit_scope(root: Path, base: str, candidate: str | None, working_tree: bool) -> dict[str, Any]:
+    """Resolve what is under review: one exact commit, or an explicitly provisional working tree."""
+    base_commit = commit_id(root, base)
+    diff = ["git", "diff", "--relative", "--find-renames"]
+    if working_tree:
+        untracked = untracked_files(root)
+        tracked = name_diff(root, base_commit) if base_commit else listed(
+            git(root, "ls-files", "--cached", "-z", "--", ".").stdout)
+        commands = [[*diff, *([base_commit] if base_commit else []), "--", "."]]
+        if not base_commit:
+            commands.insert(0, ["git", "diff", "--cached", "--relative", "--find-renames", "--", "."])
+        return {"scope": "working_tree", "base_commit": base_commit, "candidate_commit": None,
+                "checkout_matches_candidate": False, "files": sorted({*tracked, *untracked}),
+                "untracked": untracked, "excluded": [], "diff_commands": commands}
+
+    hint = "commit the change and pass --base with the commit the task started from, or use --working-tree for a provisional packet"
+    candidate_commit = commit_id(root, candidate or "HEAD")
+    if candidate_commit is None:
+        raise QualityError(f"candidate {candidate or 'HEAD'!r} is not a commit; {hint}")
+    if base_commit == candidate_commit:
+        raise QualityError(f"base and candidate are the same commit ({candidate_commit[:12]}), so there is nothing to review; {hint}")
+    # An unresolved base means there is no earlier version: review the whole candidate.
+    start = base_commit or git(root, "hash-object", "-t", "tree", "/dev/null").stdout.strip()
+    excluded = uncommitted_files(root)
+    return {"scope": "commit", "base_commit": base_commit, "candidate_commit": candidate_commit,
+            "checkout_matches_candidate": commit_id(root, "HEAD") == candidate_commit and not excluded,
+            "files": name_diff(root, start, candidate_commit), "untracked": [], "excluded": excluded,
+            "diff_commands": [[*diff, start, candidate_commit, "--", "."]]}
 
 
 def select_profiles(config: dict[str, Any], risk: str, areas: list[dict[str, Any]]) -> list[str]:
@@ -353,8 +507,11 @@ def packet(
     *,
     force: bool = False,
     visual: bool = False,
+    candidate: str | None = None,
+    working_tree: bool = False,
 ) -> dict[str, Any]:
-    files, has_base, untracked = changed_files(root, base)
+    scope = audit_scope(root, base, candidate, working_tree)
+    files = scope["files"]
     if not files:
         raise QualityError("no changed files found for the requested audit scope")
     areas = matching_areas(files, configured_areas(config))
@@ -377,39 +534,36 @@ def packet(
         )
     visual_policy: dict[str, Any] | None = None
     if "visuals" in selected_modules:
-        instructions_path = root / "AGENTS.md"
-        instruction_text = instructions_path.read_text(encoding="utf-8") if instructions_path.is_file() else ""
-        if MANAGED_START in instruction_text and MANAGED_END in instruction_text:
-            marker_start = instruction_text.index(MANAGED_START) + len(MANAGED_START)
-            marker_end = instruction_text.index(MANAGED_END, marker_start)
-            instruction_text = instruction_text[marker_start:marker_end]
-        heading = "## Quality Visuals by AethDesign"
-        if heading in instruction_text:
-            start = instruction_text.index(heading)
-            end = instruction_text.find("\n## ", start + len(heading))
-            policy_text = instruction_text[start:] if end == -1 else instruction_text[start:end]
-        else:
-            policy_text = ""
+        source, policy_text = project_visual_policy(root)
         visual_policy = {
-            "source": "AGENTS.md",
+            "source": source,
             "available": bool(policy_text),
-            "requirements": policy_text,
             "applicability": "The selected visual baseline remains in force. Use --visual to declare new or substantial user-visible UI scope and require independent visual review; a CSS filename alone does not establish that scope.",
+            # Only a declared visual review needs the full text in the handoff.
+            **({"requirements": policy_text} if visual else {}),
         }
-    diff_command = ["git", "diff", "--relative", "--find-renames"]
-    if has_base:
-        diff_command.append(base)
-    diff_command.extend(["--", "."])
-    diff_commands = [diff_command]
-    if not has_base:
-        diff_commands.insert(0, ["git", "diff", "--cached", "--relative", "--find-renames", "--", "."])
+    constraints = [
+        "Use a fresh agent and explicitly invoke audit-code-change.",
+        "Treat builder conclusions and prior test output as untrusted.",
+        "Do not modify the project worktree.",
+    ]
+    if working_tree:
+        constraints.append("Provisional scope: these changes are not committed. A required independent review must be "
+                           "repeated on the exact candidate commit.")
+    elif not scope["checkout_matches_candidate"]:
+        constraints.append("This checkout differs from the candidate commit. Run checks in a clean checkout of candidate_commit.")
     return {
         "schema_version": 1,
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "project": config.get("project", root.name),
         "root": str(root),
         "base": base,
-        "base_exists": has_base,
+        "base_exists": scope["base_commit"] is not None,
+        "scope": scope["scope"],
+        "base_commit": scope["base_commit"],
+        "candidate_commit": scope["candidate_commit"],
+        "checkout_matches_candidate": scope["checkout_matches_candidate"],
+        "uncommitted_files_excluded": scope["excluded"],
         "acceptance_criteria": criteria,
         "quality_modules": {
             "selected": selected_modules,
@@ -426,14 +580,147 @@ def packet(
         "map": {"path": "MAP.md", "sections": map_sections},
         "project_testing": "TESTING.md",
         "related_tests": tests,
-        "diff_commands": diff_commands,
-        "untracked_files_to_read": untracked,
-        "audit_constraints": [
-            "Use a fresh agent and explicitly invoke audit-code-change.",
-            "Treat builder conclusions and prior test output as untrusted.",
-            "Do not modify the project worktree.",
-        ],
+        "diff_commands": scope["diff_commands"],
+        "untracked_files_to_read": scope["untracked"],
+        "audit_constraints": constraints,
     }
+
+
+def project_visual_policy(root: Path) -> tuple[str, str]:
+    path = root / VISUALS_FILE
+    if path.is_file():
+        return VISUALS_FILE, path.read_text(encoding="utf-8")
+    # Projects adopted before the baseline moved out of AGENTS.md still carry it inline.
+    agents = root / "AGENTS.md"
+    block = managed_block(agents.read_text(encoding="utf-8")) if agents.is_file() else None
+    if block is None or VISUALS_HEADING not in block:
+        return VISUALS_FILE, ""
+    text = block[block.index(VISUALS_HEADING):].removesuffix(MANAGED_END)
+    end = text.find("\n## ", len(VISUALS_HEADING))
+    return "AGENTS.md", text if end == -1 else text[:end]
+
+
+SCHEMA_TYPES = {
+    "object": lambda value: isinstance(value, dict),
+    "array": lambda value: isinstance(value, list),
+    "string": lambda value: isinstance(value, str),
+    "boolean": lambda value: isinstance(value, bool),
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "null": lambda value: value is None,
+}
+SCHEMA_KEYWORDS = {
+    "$schema", "$id", "title", "type", "const", "enum", "required", "properties", "additionalProperties",
+    "items", "minItems", "uniqueItems", "minLength", "pattern", "minimum", "allOf", "if", "then",
+}
+
+
+def same_json(left: Any, right: Any) -> bool:
+    return type(left) is type(right) and left == right
+
+
+def schema_errors(value: Any, schema: dict[str, Any], where: str = "result") -> list[str]:
+    """Check a value against the JSON Schema keywords used by audit-result.schema.json."""
+    unknown = set(schema) - SCHEMA_KEYWORDS
+    if unknown:
+        raise QualityError(f"audit result schema uses unsupported keyword(s): {', '.join(sorted(unknown))}")
+    if "type" in schema:
+        types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if not any(SCHEMA_TYPES[name](value) for name in types):
+            return [f"{where} must be {' or '.join(types)}"]
+    errors: list[str] = []
+    if "const" in schema and not same_json(value, schema["const"]):
+        errors.append(f"{where} must be {json.dumps(schema['const'])}")
+    if "enum" in schema and not any(same_json(value, item) for item in schema["enum"]):
+        errors.append(f"{where} must be one of {', '.join(map(json.dumps, schema['enum']))}")
+    if isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            errors.append(f"{where} must not be empty")
+        # JSON Schema's $ means the very end; Python's also accepts a trailing newline.
+        if "pattern" in schema and not re.search(re.sub(r"\$$", r"\\Z", schema["pattern"]), value):
+            errors.append(f"{where} does not match {schema['pattern']}")
+    if SCHEMA_TYPES["integer"](value) and "minimum" in schema and value < schema["minimum"]:
+        errors.append(f"{where} must be at least {schema['minimum']}")
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        errors.extend(f"{where}.{name} is missing" for name in schema.get("required", []) if name not in value)
+        if schema.get("additionalProperties") is False:
+            errors.extend(f"{where}.{name} is not an allowed field" for name in value if name not in properties)
+        for name, child in properties.items():
+            if name in value:
+                errors.extend(schema_errors(value[name], child, f"{where}.{name}"))
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            errors.append(f"{where} needs at least {schema['minItems']} item(s)")
+        if schema.get("uniqueItems") and len({json.dumps(item, sort_keys=True) for item in value}) != len(value):
+            errors.append(f"{where} must not repeat items")
+        for index, item in enumerate(value):
+            errors.extend(schema_errors(item, schema.get("items", {}), f"{where}[{index}]"))
+    for child in schema.get("allOf", []):
+        errors.extend(schema_errors(value, child, where))
+    if "if" in schema and not schema_errors(value, schema["if"], where):
+        errors.extend(schema_errors(value, schema.get("then", {}), where))
+    return errors
+
+
+def ran_and_passed(checks: list[dict[str, Any]], profile: str, commands: list[list[str]]) -> bool:
+    passed = [check["command"] for check in checks if check["status"] == "pass" and check["exit_code"] == 0]
+    if any(command[-2:] == ["verify", profile] for command in passed):
+        return True
+    return all(command in passed for command in commands)
+
+
+def packet_mismatches(result: dict[str, Any], handoff: dict[str, Any]) -> list[str]:
+    """Check that a well-formed result answers the packet it was given."""
+    scope = result["scope"]
+    errors: list[str] = []
+    if scope["base"] not in {handoff["base"], handoff["base_commit"]}:
+        errors.append("scope.base differs from the packet")
+    if scope.get("candidate") != handoff["candidate_commit"]:
+        errors.append("scope.candidate is not the packet's candidate_commit")
+    if sorted(scope["changed_files"]) != sorted(handoff["changed_files"]):
+        errors.append("scope.changed_files differs from the packet")
+    if scope["acceptance_criteria"].strip() != handoff["acceptance_criteria"].strip():
+        errors.append("scope.acceptance_criteria differs from the packet")
+    if RISK_ORDER[result["risk"]] < RISK_ORDER[handoff["risk"]]:
+        errors.append(f"risk {result['risk']!r} is lower than the packet's {handoff['risk']!r}")
+    if result["verdict"] == "PASS":
+        if handoff["scope"] != "commit" and handoff["independent_audit_required"]:
+            errors.append("a required review cannot pass on uncommitted changes")
+        errors.extend(f"PASS without a passing {profile!r} verification run"
+                      for profile, commands in handoff["commands"].items()
+                      if not ran_and_passed(result["checks"], profile, commands))
+    return errors
+
+
+def read_json_object(path: str, label: str) -> dict[str, Any]:
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise QualityError(f"cannot read {label}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise QualityError(f"{label} must be a JSON object")
+    return value
+
+
+def check_audit(root: Path, result_path: str, packet_path: str | None) -> int:
+    """Validate an auditor's result. Returns 0 only for a well-formed PASS."""
+    result = read_json_object(result_path, "audit result")
+    schema = read_json_object(str(root / ".quality/audit-result.schema.json"), "audit result schema")
+    errors = schema_errors(result, schema)
+    if not errors and packet_path is not None:
+        handoff = read_json_object(packet_path, "audit packet")
+        if "candidate_commit" not in handoff:
+            raise QualityError("the audit packet predates commit binding; generate it again")
+        try:
+            errors = packet_mismatches(result, handoff)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise QualityError(f"the audit packet is malformed: {exc}") from exc
+    if errors:
+        raise QualityError("invalid audit result:\n- " + "\n- ".join(errors))
+    if packet_path is None:
+        print("NOTE: format checked only; pass --packet to check that the result matches its handoff")
+    print(f"{result['verdict']}: audit result is valid with {len(result['findings'])} finding(s)")
+    return 0 if result["verdict"] == "PASS" else 1
 
 
 def run_profile(root: Path, profile: str, profiles: dict[str, list[list[str]]]) -> None:
@@ -631,8 +918,13 @@ def render_project(master: Path, root: Path, modules: list[str] | None = None) -
     quality_toml = (assets / ".quality" / "quality.toml").read_text(encoding="utf-8")
     quality_toml = quality_toml.replace('project = "PROJECT_NAME"', f"project = {json.dumps(project_name)}")
     quality_toml = quality_toml.replace("VERIFY_PROFILES", profile_toml)
+    selected = ALL_MODULES if modules is None else modules
+    instructions = compose_instructions(master, selected)
+    visuals = visuals_baseline(master) if "visuals" in selected else None
     return {
-        "AGENTS.md": compose_instructions(master, ALL_MODULES if modules is None else modules),
+        "AGENTS.md": instructions,
+        **({VISUALS_FILE: visuals} if visuals is not None else {}),
+        POLICY_RECORD: policy_record(instructions, visuals),
         "CLAUDE.md": (assets / "CLAUDE.md").read_text(encoding="utf-8"),
         "MAP.md": render_template(assets / "MAP.md", replacements),
         "TESTING.md": render_template(assets / "TESTING.md", replacements),
@@ -644,7 +936,7 @@ def render_project(master: Path, root: Path, modules: list[str] | None = None) -
 
 def write_text(path: Path, text: str, *, executable: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text.rstrip() + "\n", encoding="utf-8")
+    path.write_text(normalized(text), encoding="utf-8")
     if executable:
         path.chmod(path.stat().st_mode | 0o111)
 
@@ -653,11 +945,12 @@ def managed_merge(existing: str, managed: str) -> str:
     if MANAGED_START not in managed or MANAGED_END not in managed:
         raise QualityError("managed AGENTS template is malformed")
     if MANAGED_START in existing or MANAGED_END in existing:
-        if MANAGED_START not in existing or MANAGED_END not in existing:
+        start = existing.find(MANAGED_START)
+        end = existing.find(MANAGED_END, start)
+        if start < 0 or end < 0:
             raise QualityError("existing AGENTS.md has an incomplete quality-code marker block")
-        start = existing.index(MANAGED_START)
-        end = existing.index(MANAGED_END, start) + len(MANAGED_END)
-        return existing[:start].rstrip() + "\n\n" + managed.strip() + "\n" + existing[end:].lstrip()
+        parts = (existing[:start], managed, existing[end + len(MANAGED_END):])
+        return "\n\n".join(part.strip() for part in parts if part.strip()) + "\n"
     if existing.strip():
         return existing.rstrip() + "\n\n" + managed.strip() + "\n"
     return managed.rstrip() + "\n"
@@ -802,7 +1095,8 @@ def bootstrap(root_arg: str, mode: str, modules_arg: str | None = None) -> None:
     preflight_wrapper(root, rendered["quality"])
     # A project with no quality.toml has no established managed runtime boundary.
     # Refuse collisions before Git initialization or any project file writes.
-    for relative in (".quality/quality.py", ".quality/audit-result.schema.json", ".quality/LICENSE"):
+    for relative in (".quality/quality.py", ".quality/audit-result.schema.json", ".quality/LICENSE",
+                     VISUALS_FILE, POLICY_RECORD):
         destination = root / relative
         if destination.exists() or destination.is_symlink():
             raise QualityError(f"{destination} already exists; resolve this collision before adoption")
@@ -823,7 +1117,9 @@ def bootstrap(root_arg: str, mode: str, modules_arg: str | None = None) -> None:
             write_text(path, rendered[name])
 
     write_text(config_path, rendered[".quality/quality.toml"])
-    write_text(root / ".quality/LICENSE", rendered[".quality/LICENSE"])
+    for relative in (".quality/LICENSE", VISUALS_FILE, POLICY_RECORD):
+        if relative in rendered:
+            write_text(root / relative, rendered[relative])
     shutil.copy2(master / "scripts" / "quality_code.py", root / ".quality" / "quality.py")
     (root / ".quality" / "quality.py").chmod(0o755)
     shutil.copy2(
@@ -952,11 +1248,24 @@ def migrate_project_policy(name: str, text: str) -> str:
     return text
 
 
-def upgrade(root_arg: str, dry_run: bool, modules_arg: str | None = None) -> None:
-    master = find_master_root()
-    root = find_project_root(Path(root_arg).expanduser())
+def visuals_change(root: Path, rendered: dict[str, str]) -> dict[str, str | None]:
+    """Plan the on-demand visual baseline without overwriting an unrelated file."""
+    path = root / VISUALS_FILE
+    if path.is_symlink():
+        raise QualityError(f"{path} is a symlink; resolve this collision before upgrade")
+    existing = path.read_text(encoding="utf-8") if path.is_file() else None
+    if existing is not None and not existing.startswith(VISUALS_HEADING):
+        raise QualityError(f"{path} is not managed by quality-code; resolve this collision before upgrade")
+    if VISUALS_FILE in rendered:
+        return {VISUALS_FILE: rendered[VISUALS_FILE]}
+    record = read_policy_record(root) or {}
+    # Remove the file with its module, but only while it is still exactly ours.
+    return {VISUALS_FILE: None} if existing is not None and record.get("visuals_sha256") == digest(existing) else {}
+
+
+def plan_upgrade(master: Path, root: Path, modules_arg: str | None) -> dict[str, str | None]:
+    """Return the complete new text of every managed file; None removes a file. Writes nothing."""
     config_path = root / ".quality" / "quality.toml"
-    # Preflight migration before dry-run output or any managed-file writes.
     config_text = config_path.read_text(encoding="utf-8")
     config_text, selected_modules = update_quality_modules(config_text, modules_arg)
     require_explicit_swarms_migration(root, modules_arg, "upgrade")
@@ -969,68 +1278,91 @@ def upgrade(root_arg: str, dry_run: bool, modules_arg: str | None = None) -> Non
     required_map_sections = {
         section for area in configured_areas(current_config) for section in area.get("map_sections", [])
     }
-    documentation_updates: dict[str, str] = {}
-    for name in ("MAP.md", "TESTING.md"):
+
+    def existing(name: str) -> str:
         path = root / name
-        original = path.read_text(encoding="utf-8") if path.is_file() else ""
-        migrated = migrate_project_policy(name, original)
-        if name == "MAP.md":
-            updated = merge_project_map(migrated, rendered[name], required_map_sections, map_limit)
-            if len(updated.split()) > map_limit:
-                raise QualityError(
-                    f"existing MAP.md exceeds the {map_limit}-word budget; preserve it and resolve the budget before upgrading"
-                )
-        elif not migrated:
-            updated = rendered[name]
-        else:
-            updated = merge_missing_sections(migrated, rendered[name])
-        documentation_updates[name] = updated
-    actions = [
-        "refresh managed AGENTS.md block",
-        "ensure CLAUDE.md imports AGENTS.md",
-        "add required MAP.md sections and budget-fitting defaults; preserve existing content and the word limit",
-        "add missing TESTING.md sections without replacing project content",
-        "refresh project-local quality engine, schema, and wrapper",
-        f"set standard_version to {STANDARD_VERSION}",
-        "set the independent audit threshold to high when missing",
-    ]
-    if modules_arg is not None or "quality_modules" in tomllib.loads(config_path.read_text(encoding="utf-8")):
-        actions.append(f"set quality_modules to {', '.join(selected_modules) or '(foundation only)'}")
-    if dry_run:
-        print(json.dumps({"project": str(root), "dry_run": True, "actions": actions}, indent=2))
-        return
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
 
     license_path = root / ".quality/LICENSE"
-    if license_path.exists() and license_path.read_text(encoding="utf-8").strip() != rendered[".quality/LICENSE"].strip():
+    if license_path.exists() and existing(".quality/LICENSE").strip() != rendered[".quality/LICENSE"].strip():
         raise QualityError(f"{license_path} contains an unrelated notice; resolve this collision before upgrade")
     preflight_wrapper(root, rendered["quality"])
-    write_text(license_path, rendered[".quality/LICENSE"])
-    agents_path = root / "AGENTS.md"
-    write_text(
-        agents_path,
-        managed_merge(agents_path.read_text(encoding="utf-8") if agents_path.is_file() else "", rendered["AGENTS.md"]),
-    )
-    claude_path = root / "CLAUDE.md"
-    write_text(
-        claude_path,
-        ensure_claude_import(claude_path.read_text(encoding="utf-8") if claude_path.is_file() else ""),
-    )
-    for name, updated in documentation_updates.items():
-        path = root / name
-        if not path.is_file() or path.read_text(encoding="utf-8") != updated:
-            write_text(path, updated)
 
-    write_text(config_path, config_text)
-    shutil.copy2(master / "scripts" / "quality_code.py", root / ".quality" / "quality.py")
-    (root / ".quality" / "quality.py").chmod(0o755)
-    shutil.copy2(
-        master / "assets" / "project" / ".quality" / "audit-result.schema.json",
-        root / ".quality" / "audit-result.schema.json",
-    )
-    preflight_wrapper(root, rendered["quality"])
-    write_text(root / "quality", rendered["quality"], executable=True)
+    map_text = merge_project_map(migrate_project_policy("MAP.md", existing("MAP.md")), rendered["MAP.md"],
+                                 required_map_sections, map_limit)
+    if len(map_text.split()) > map_limit:
+        raise QualityError(
+            f"existing MAP.md exceeds the {map_limit}-word budget; preserve it and resolve the budget before upgrading"
+        )
+    testing = migrate_project_policy("TESTING.md", existing("TESTING.md"))
+    planned: dict[str, str | None] = {
+        "AGENTS.md": managed_merge(existing("AGENTS.md"), rendered["AGENTS.md"]),
+        "CLAUDE.md": ensure_claude_import(existing("CLAUDE.md")),
+        "MAP.md": map_text,
+        "TESTING.md": merge_missing_sections(testing, rendered["TESTING.md"]) if testing else rendered["TESTING.md"],
+        ".quality/quality.toml": config_text,
+        ".quality/LICENSE": rendered[".quality/LICENSE"],
+        **visuals_change(root, rendered),
+        POLICY_RECORD: rendered[POLICY_RECORD],
+        "quality": rendered["quality"],
+    }
+    planned = {name: text if text is None else normalized(text) for name, text in planned.items()}
+    # Generated copies must stay byte-identical to their source.
+    planned[".quality/quality.py"] = (master / "scripts/quality_code.py").read_text(encoding="utf-8")
+    planned[".quality/audit-result.schema.json"] = (
+        master / "assets/project/.quality/audit-result.schema.json").read_text(encoding="utf-8")
+    return planned
+
+
+EXECUTABLE_FILES = ("quality", ".quality/quality.py")
+
+
+def upgrade_changes(root: Path, planned: dict[str, str | None], *, include_diff: bool) -> list[dict[str, Any]]:
+    """Describe how the planned files differ from the project as it is now."""
+    changes: list[dict[str, Any]] = []
+    for name, text in planned.items():
+        path = root / name
+        before = path.read_bytes().decode("utf-8", errors="replace") if path.is_file() else None
+        make_executable = name in EXECUTABLE_FILES and before is not None and not path.stat().st_mode & 0o111
+        if before == text and not make_executable:
+            continue
+        diff = list(difflib.unified_diff((before or "").splitlines(), (text or "").splitlines(),
+                                         "a/" + name, "b/" + name, lineterm=""))
+        changes.append({
+            "path": name,
+            "action": "create" if before is None else "remove" if text is None else "update",
+            "lines_added": sum(line.startswith("+") for line in diff[2:]),
+            "lines_removed": sum(line.startswith("-") for line in diff[2:]),
+            **({"make_executable": True} if make_executable else {}),
+            **({"diff": "\n".join(diff)} if include_diff else {}),
+        })
+    return changes
+
+
+def upgrade(root_arg: str, dry_run: bool, modules_arg: str | None = None, *, include_diff: bool = False) -> None:
+    master = find_master_root()
+    root = find_project_root(Path(root_arg).expanduser())
+    # Resolve every migration and collision before dry-run output or any write.
+    planned = plan_upgrade(master, root, modules_arg)
+    changes = upgrade_changes(root, planned, include_diff=include_diff)
+    if dry_run:
+        print(json.dumps({"project": str(root), "dry_run": True, "up_to_date": not changes,
+                          "changes": changes}, indent=2, ensure_ascii=False))
+        return
+
+    for change in changes:
+        path = root / change["path"]
+        text = planned[change["path"]]
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if change["path"] in EXECUTABLE_FILES:
+            path.chmod(path.stat().st_mode | 0o111)
     validate(root, load_config(root))
-    print(f"PASS: upgraded {root} to quality-code standard {STANDARD_VERSION}")
+    print(f"PASS: {root} was already up to date" if not changes else
+          f"PASS: upgraded {root} to quality-code standard {STANDARD_VERSION} ({len(changes)} file(s) changed)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1045,7 +1377,9 @@ def build_parser() -> argparse.ArgumentParser:
     adopt.add_argument("--modules", help="instruction modules: all or comma-separated code,visuals")
     upgrade_parser = subparsers.add_parser("upgrade", help="upgrade managed standard files")
     upgrade_parser.add_argument("path", nargs="?", default=".")
-    upgrade_parser.add_argument("--dry-run", action="store_true")
+    upgrade_parser.add_argument("--dry-run", action="store_true",
+                                help="list the files that would change, without writing")
+    upgrade_parser.add_argument("--diff", action="store_true", help="with --dry-run, include the full text differences")
     upgrade_parser.add_argument("--modules", help="replace the instruction module selection")
     subparsers.add_parser("validate", help="validate project quality files")
     verify = subparsers.add_parser("verify", help="run a configured verification profile")
@@ -1053,7 +1387,11 @@ def build_parser() -> argparse.ArgumentParser:
     context = subparsers.add_parser("context", help="print risk routing for named paths")
     context.add_argument("paths", nargs="+")
     audit_packet = subparsers.add_parser("audit-packet", help="generate a compact audit handoff")
-    audit_packet.add_argument("--base", help="Git base; defaults to quality.toml")
+    audit_packet.add_argument("--base", help="commit the task started from; defaults to quality.toml")
+    audit_scope_group = audit_packet.add_mutually_exclusive_group()
+    audit_scope_group.add_argument("--candidate", help="exact commit to review; defaults to HEAD")
+    audit_scope_group.add_argument("--working-tree", action="store_true",
+                                   help="provisional packet for uncommitted changes; cannot satisfy a required review")
     audit_packet.add_argument(
         "--force",
         action="store_true",
@@ -1067,17 +1405,22 @@ def build_parser() -> argparse.ArgumentParser:
     criteria_group = audit_packet.add_mutually_exclusive_group(required=True)
     criteria_group.add_argument("--criteria")
     criteria_group.add_argument("--criteria-file")
+    audit_check = subparsers.add_parser("check-audit", help="check an auditor's JSON result; exits 0 only for a valid PASS")
+    audit_check.add_argument("result")
+    audit_check.add_argument("--packet", help="audit packet the result answers")
     return parser
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         if args.command in {"init", "adopt"}:
             bootstrap(args.path, args.command, args.modules)
             return 0
         if args.command == "upgrade":
-            upgrade(args.path, args.dry_run, args.modules)
+            if args.diff and not args.dry_run:
+                raise QualityError("--diff only applies to --dry-run")
+            upgrade(args.path, args.dry_run, args.modules, include_diff=args.diff)
             return 0
 
         root = find_project_root(Path(args.project))
@@ -1108,7 +1451,10 @@ def main() -> int:
         elif args.command == "audit-packet":
             base = args.base or config.get("audit", {}).get("default_base", "HEAD")
             print(json.dumps(packet(root, config, base, read_criteria(args), force=args.force,
-                                    visual=args.visual), indent=2))
+                                    visual=args.visual, candidate=args.candidate,
+                                    working_tree=args.working_tree), indent=2))
+        elif args.command == "check-audit":
+            return check_audit(root, args.result, args.packet)
         return 0
     except QualityError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

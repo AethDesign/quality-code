@@ -6,7 +6,7 @@ Start with Quality Code and Quality Visuals. Pass `--modules code,visuals` when 
 
 From this repository, run `python3 scripts/quality_code.py init /path/to/new-project --modules code,visuals` or `python3 scripts/quality_code.py adopt /path/to/existing-project --modules code,visuals`. Adoption preserves existing documentation sections; tailor them to the product before behavioral work.
 
-Use `./quality validate` for structure, `./quality context <paths...>` for routing, and `./quality verify <profile>` to run the configured commands. Verification profiles are `fast`, `changed`, `full`, and `release`. Detected commands are conservative starting points, not a complete test strategy.
+Use `./quality validate` for structure and for warnings about edited policy or profiles that test nothing, `./quality context <paths...>` for routing, and `./quality verify <profile>` to run the configured commands. Verification profiles are `fast`, `changed`, `full`, and `release`. Detected commands are conservative starting points, not a complete test strategy.
 
 ## Install the global agent bootstrap
 
@@ -35,13 +35,29 @@ The generated global blocks instruct agents to run `quality-code init .` for new
 
 ## Invoke the audit skill
 
-After required builder checks pass, generate a packet with a clear base:
+After required builder checks pass, commit the change and generate a packet. `--base` is the commit the task started from:
 
 ```sh
-./quality audit-packet --base HEAD --criteria "Observable acceptance criteria" > /tmp/quality-audit-packet.json
+./quality audit-packet --base BASE_COMMIT --criteria "Observable acceptance criteria" > /tmp/quality-audit-packet.json
 ```
 
+The packet names the exact base and candidate commits. `--candidate` selects a commit other than HEAD. Uncommitted and untracked files are listed as excluded and are not part of the review. `--working-tree` makes a provisional packet for uncommitted changes, which cannot clear a required review.
+
 Use a fresh agent and explicitly invoke `$audit-code-change` in Codex or `/audit-code-change` in Claude Code. Give it the packet, repository root, and raw diff scope. The CLI does not start the agent. For selected Quality Visuals new/substantial frontend scope, use `--visual` to declare its independent gate even when code risk is normal. Low/normal code-only voluntary reviews use `--force`. Scope requirements apply even if the flag is omitted.
+
+Save the auditor's JSON and check it against the packet:
+
+```sh
+./quality check-audit /tmp/quality-audit-result.json --packet /tmp/quality-audit-packet.json
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | A valid `PASS` for this packet's exact commit |
+| 1 | A valid `FAIL` or `BLOCKED` |
+| 2 | The result is malformed, covers another scope, or claims a pass without the required profiles |
+
+The check compares what the auditor recorded with the packet. It cannot prove that the auditor ran the commands.
 
 ## Upgrade an adopted project
 
@@ -50,7 +66,7 @@ python3 /path/to/quality-code/scripts/quality_code.py upgrade --dry-run /path/to
 python3 /path/to/quality-code/scripts/quality_code.py upgrade /path/to/project
 ```
 
-The dry run preflights version migration and reports intended actions. Supported TOML assignment formatting, including inline comments, is retained; unsupported formatting is rejected before managed files are written. For an existing Swarms-enabled project, the public CLI requires an explicit module selection before replacing the managed policy. Review the [migration options](MODULES.md) first. Upgrade refreshes managed instructions, the local engine, wrapper, schema, and accompanying license; it retains configured commands and custom map/testing sections. Review the diff afterward.
+The dry run stops on the same migration problems and file collisions as the real upgrade. Otherwise it lists every file that would be created, updated or removed, with line counts. Add `--diff` for the full text differences. Supported TOML assignment formatting, including inline comments, is retained; unsupported formatting is rejected before managed files are written. For an existing Swarms-enabled project, the public CLI requires an explicit module selection before replacing the managed policy. Review the [migration options](MODULES.md) first. Upgrade refreshes managed instructions, `.quality/visuals.md`, the local engine, wrapper, schema, and accompanying license; it retains configured commands and custom map/testing sections. Review the diff afterward.
 
 ## Custom routing
 

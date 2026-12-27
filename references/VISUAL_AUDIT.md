@@ -1,6 +1,6 @@
 # Independent visual audit
 
-Apply this protocol when Quality Visuals is selected, or when the user/project explicitly requires this review. Use the selected project baseline already supplied in AGENTS.md. Retrieve only missing relevant detail from the canonical [visual module](../assets/modules/visuals.md). Do not impose unselected optional modules or replace stricter project requirements.
+Apply this protocol when Quality Visuals is selected, or when the user/project explicitly requires this review. Read the project's baseline in `.quality/visuals.md`. Older projects and instruction packs carry it inside AGENTS.md. Use the canonical [visual module](../assets/modules/visuals.md) only when neither is present. Do not impose unselected optional modules or replace stricter project requirements.
 
 ## Scope and independence
 
