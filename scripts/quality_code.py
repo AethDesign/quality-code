@@ -455,6 +455,10 @@ def untracked_files(root: Path) -> list[str]:
 def audit_scope(root: Path, base: str, candidate: str | None, working_tree: bool) -> dict[str, Any]:
     """Resolve what is under review: one exact commit, or an explicitly provisional working tree."""
     base_commit = commit_id(root, base)
+    first_version = base == "none" or (working_tree and base == "HEAD")  # HEAD is unborn before the first commit.
+    if base_commit is None and not first_version:
+        raise QualityError(f"base {base!r} is not a commit; pass the full ID of the commit the task started from, "
+                           "or --base none to review a first version as a whole")
     diff = ["git", "diff", "--relative", "--find-renames"]
     if working_tree:
         untracked = untracked_files(root)
@@ -473,7 +477,7 @@ def audit_scope(root: Path, base: str, candidate: str | None, working_tree: bool
         raise QualityError(f"candidate {candidate or 'HEAD'!r} is not a commit; {hint}")
     if base_commit == candidate_commit:
         raise QualityError(f"base and candidate are the same commit ({candidate_commit[:12]}), so there is nothing to review; {hint}")
-    # An unresolved base means there is no earlier version: review the whole candidate.
+    # Without a base there is no earlier version: review the whole candidate.
     start = base_commit or git(root, "hash-object", "-t", "tree", "/dev/null").stdout.strip()
     excluded = uncommitted_files(root)
     return {"scope": "commit", "base_commit": base_commit, "candidate_commit": candidate_commit,
@@ -1387,7 +1391,7 @@ def build_parser() -> argparse.ArgumentParser:
     context = subparsers.add_parser("context", help="print risk routing for named paths")
     context.add_argument("paths", nargs="+")
     audit_packet = subparsers.add_parser("audit-packet", help="generate a compact audit handoff")
-    audit_packet.add_argument("--base", help="commit the task started from; defaults to quality.toml")
+    audit_packet.add_argument("--base", help="commit the task started from, or none for a first version; defaults to quality.toml")
     audit_scope_group = audit_packet.add_mutually_exclusive_group()
     audit_scope_group.add_argument("--candidate", help="exact commit to review; defaults to HEAD")
     audit_scope_group.add_argument("--working-tree", action="store_true",

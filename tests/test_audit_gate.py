@@ -100,8 +100,10 @@ class ScopeTests(GateCase):
         self.assertTrue(any("Provisional" in rule for rule in provisional["audit_constraints"]))
         self.assertIn("not a commit", self.local("audit-packet", "--criteria", "x", "--candidate", "missing", expected=2))
 
-    def test_unresolved_base_reviews_the_whole_candidate(self):
-        packet = self.packet("--base", "missing")
+    def test_first_version_is_reviewed_as_a_whole_but_a_mistyped_base_is_not(self):
+        for scope in ((), ("--working-tree",)):
+            self.assertIn("is not a commit", self.local("audit-packet", "--criteria", "x", "--base", "f" * 40, *scope, expected=2))
+        packet = self.packet("--base", "none")
         self.assertFalse(packet["base_exists"])
         self.assertIn("src/auth/session.py", packet["changed_files"])
         self.assertIn("AGENTS.md", packet["changed_files"])
