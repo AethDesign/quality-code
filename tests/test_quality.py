@@ -114,6 +114,7 @@ class QualityIntegrationTests(unittest.TestCase):
     def test_parent_git_packet_is_project_relative_and_scoped(self):
         parent = Path(self.temp.name)
         subprocess.run(["git", "init", "--quiet", str(parent)], check=True)
+        subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=parent, check=True)
         self.init()
         (self.project / "src/auth").mkdir(parents=True)
         auth = self.project / "src/auth/session.py"

@@ -28,6 +28,7 @@ class EditorialVerificationTests(unittest.TestCase):
         docs.git(self.repo, "init", "--quiet")
         docs.git(self.repo, "config", "user.name", "Fixture")
         docs.git(self.repo, "config", "user.email", "fixture@example.invalid")
+        docs.git(self.repo, "config", "maintenance.auto", "false")
         self.write("README.md", "[Research](docs/RESEARCH.md)\n")
         self.write("docs/RESEARCH.md", "# Research\n")
         self.write(PAGE, HTML)

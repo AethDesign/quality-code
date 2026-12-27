@@ -40,8 +40,9 @@ class GateCase(unittest.TestCase):
         return self.run_cli("--project", str(self.root), *args, expected=expected)
 
     def git(self, *args):
+        # Git's background cleanup after a commit would move files while a test copies or deletes them.
         return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
-                               "-c", "user.email=fixture@example.invalid", *args],
+                               "-c", "user.email=fixture@example.invalid", "-c", "maintenance.auto=false", *args],
                               text=True, capture_output=True, check=True).stdout.strip()
 
     def write(self, name, text):

@@ -47,7 +47,8 @@ class ModuleCompositionTests(unittest.TestCase):
     def commit_all(self, message):
         """Commit everything and return the previous commit, or None for the first one."""
         run = lambda *args: subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fixture",
-                                            "-c", "user.email=fixture@example.invalid", *args],
+                                            "-c", "user.email=fixture@example.invalid",
+                                            "-c", "maintenance.auto=false", *args],
                                            text=True, capture_output=True)
         before = run("rev-parse", "--verify", "--quiet", "HEAD").stdout.strip() or None
         run("add", "--all").check_returncode()
