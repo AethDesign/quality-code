@@ -33,6 +33,19 @@ class InstallerModuleTests(unittest.TestCase):
                     if selected != ['code', 'visuals']:
                         self.assertIn('init . --modules ' + ','.join(selected), content)
 
+    def test_settings_keep_their_order_and_are_not_rewritten_needlessly(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'settings.json'
+            path.write_text('{"zoom": "größer", "alpha": {"b": 1, "a": 2}}')
+            installer.update_claude_settings(path)
+            text = path.read_text()
+            self.assertLess(text.index('zoom'), text.index('alpha'))
+            self.assertIn('größer', text)
+            compact = '{"zoom":1,"skillOverrides":{"audit-code-change":"name-only"}}'
+            path.write_text(compact)
+            installer.update_claude_settings(path)
+            self.assertEqual(path.read_text(), compact)
+
     def test_invalid_installer_selection_is_clean_and_does_not_write(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / 'home'
