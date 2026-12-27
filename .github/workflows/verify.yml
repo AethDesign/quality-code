@@ -40,6 +40,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ['3.11', '3.12', '3.13', '3.14']
+        # GitHub sometimes has no free Mac machine, so macOS runs only the lowest and highest version above.
+        exclude:
+          - {os: macos-latest, python: '3.12'}
+          - {os: macos-latest, python: '3.13'}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

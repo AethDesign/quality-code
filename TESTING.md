@@ -28,7 +28,7 @@ Offline by default. Python 3.11+ and Git required. Fixtures contain synthetic pr
 
 ## Non-functional coverage
 
-Preservation and fail-visible verification are covered. Ubuntu and macOS CI is configured; only the local platform is validated before publication. Performance, Windows wrappers, adversarial filesystem/symlink behavior, and concurrent writers are not characterized.
+Preservation and fail-visible verification are covered. CI is configured for Python 3.11 to 3.14 on Ubuntu, and for 3.11 and 3.14 only on macOS; only the local platform is validated before publication. Performance, Windows wrappers, adversarial filesystem/symlink behavior, and concurrent writers are not characterized.
 
 ## Manual and release evidence
 
