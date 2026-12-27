@@ -81,7 +81,7 @@ def delegation_block(master: Path, modules: list[str] | None = None) -> str:
                  "or secret/credentials/sensitive/private/scr-labelled project folders without explicit user authorization for the relevant path/category and operation. "
                  "Exclude indirect searches, scripts, symlinks and helper access too; only minimal avoidance metadata is allowed. "
                  "Generic build/debug/audit/deploy instructions are not permission. "
-                 "A development, test or build command the project already defines may load its own .env files while it runs, as long as no value is shown, logged or sent anywhere; "
+                 "A development, test or build command the project already defines may load its own .env files while it runs, as long as no value is shown, logged or sent anywhere; read its definition first and ask if you cannot tell; "
                  "opening or editing those files and deploy, release or production commands still need permission. "
                  "Keep authorized secret values out of output and artifacts; block only dependent work. "
                  "See the shared foundation for the full boundary.\n\n")

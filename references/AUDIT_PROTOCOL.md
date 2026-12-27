@@ -27,6 +27,7 @@ Require:
 - project root
 - explicit acceptance criteria
 - the packet's `base_commit` and `candidate_commit`, or named changed files when Git is unavailable
+- risk and required profiles from the packet, which reads the rules in the candidate commit and keeps the stricter gate of its base
 - `MAP.md`, project `TESTING.md`, and `.quality/quality.toml` when present
 - audit packet from `./quality audit-packet --base <start commit> --criteria "..."`
 

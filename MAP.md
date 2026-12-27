@@ -4,7 +4,7 @@ Last verified: 2026-12-27
 
 ## Product boundary
 
-A Python bootstrap/verification toolkit and two composable public AethDesign standards: Code and Visuals. Quality Swarms is maintained separately. Canonical policy fragments: `assets/modules/`; `assets/project/AGENTS.md` is their generated full composition. `scripts/build_standard_packs.py` produces deterministic instruction-only ZIPs in `docs/downloads/`. Canonical engine: `scripts/quality_code.py`; installer: `scripts/install.py`; templates: `assets/project/`. Public explanation: `README.md` and `docs/`; `docs/index.html` is the static branded reader edition. The benchmarks live in the separate `quality-code-benchmarks` repository; `docs/benchmarks/` keeps only redirects for published gallery links. No production service or customer data.
+A Python bootstrap/verification toolkit and two composable public AethDesign standards: Code and Visuals. Quality Swarms is maintained separately. Canonical policy fragments: `assets/modules/`; `assets/project/AGENTS.md` is their generated full composition. `scripts/build_standard_packs.py` produces deterministic instruction-only ZIPs in `docs/downloads/`. Canonical engine: `scripts/quality_code.py`; installer: `scripts/install.py`; templates: `assets/project/`. Public explanation: `README.md` and `docs/`; `docs/index.html` is the static branded reader edition. The benchmarks live in the separate `quality-code-benchmarks` repository; `docs/benchmarks/` keeps redirects only for the seven gallery home pages. No production service or customer data.
 
 ## Runtime flow
 

@@ -99,6 +99,28 @@ def load_config(root: Path) -> dict[str, Any]:
     return config
 
 
+def file_at(root: Path, commit: str | None, name: str) -> str | None:
+    """Read a project file from an exact commit, or from the working tree when commit is None."""
+    if commit is None:
+        path = root / name
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    result = git(root, "cat-file", "blob", f"{commit}:./{name}", check=False)
+    return result.stdout if result.returncode == 0 else None
+
+
+def config_at(root: Path, commit: str) -> dict[str, Any] | None:
+    text = file_at(root, commit, ".quality/quality.toml")
+    if text is None:
+        return None
+    try:
+        config = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise QualityError(f"cannot read .quality/quality.toml at {commit[:12]}: {exc}") from exc
+    if config.get("version") != 1:
+        raise QualityError(f"quality.toml version must be 1 at {commit[:12]}")
+    return config
+
+
 def parse_modules(value: str) -> list[str]:
     """Parse a CLI module list and return it in the standard canonical order."""
     if value == "all":
@@ -206,6 +228,20 @@ def policy_record(block: str, visuals: str | None) -> str:
     }, indent=2) + "\n"
 
 
+def check_managed_path(path: Path) -> None:
+    """Refuse to replace anything but an ordinary file at a path the toolkit owns."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise QualityError(f"{path} is not an ordinary file; resolve this collision before upgrade")
+
+
+def check_policy_record(root: Path) -> None:
+    path = root / POLICY_RECORD
+    check_managed_path(path)
+    record = read_policy_record(root)
+    if record is not None and set(record) != {"schema_version", "agents_block_sha256", "visuals_sha256"}:
+        raise QualityError(f"{path} is not managed by quality-code; resolve this collision before upgrade")
+
+
 def read_policy_record(root: Path) -> dict[str, Any] | None:
     path = root / POLICY_RECORD
     if not path.is_file():
@@ -225,7 +261,7 @@ def policy_warnings(root: Path, config: dict[str, Any]) -> list[str]:
         return []  # validate already reports a missing block as an error
     modules = project_modules(config)
     visuals_path = root / VISUALS_FILE
-    visuals = visuals_path.read_text(encoding="utf-8") if visuals_path.is_file() else None
+    visuals = visuals_path.read_text(encoding="utf-8", errors="replace") if visuals_path.is_file() else None
     record = read_policy_record(root)
     warnings: list[str] = []
     if record is not None:
@@ -354,8 +390,8 @@ def validate(root: Path, config: dict[str, Any]) -> None:
     agents_path = root / "AGENTS.md"
     if agents_path.is_file():
         agents_text = agents_path.read_text(encoding="utf-8")
-        if MANAGED_START not in agents_text or MANAGED_END not in agents_text:
-            errors.append("AGENTS.md is missing the managed quality-code block")
+        if managed_block(agents_text) is None:
+            errors.append("AGENTS.md is missing the managed quality-code block, or its markers are out of order")
     claude_path = root / "CLAUDE.md"
     if claude_path.is_file() and CLAUDE_IMPORT not in claude_path.read_text(encoding="utf-8"):
         errors.append("CLAUDE.md must import @AGENTS.md")
@@ -518,8 +554,22 @@ def packet(
     files = scope["files"]
     if not files:
         raise QualityError("no changed files found for the requested audit scope")
+    commit = scope["candidate_commit"]
+    if commit is not None:
+        # The reviewed commit decides its own gate, never later or uncommitted edits.
+        config = config_at(root, commit)
+        if config is None:
+            raise QualityError(f"candidate {commit[:12]} has no .quality/quality.toml; commit the project's Quality Code setup, "
+                               "or use --working-tree for a provisional packet")
     areas = matching_areas(files, configured_areas(config))
     risk = highest_risk(areas)
+    risk_requires_audit = independent_audit_required(config, risk)
+    # A change cannot lower its own gate: the rules it started from also apply.
+    earlier = config_at(root, scope["base_commit"]) if commit and scope["base_commit"] else None
+    if earlier is not None:
+        earlier_risk = highest_risk(matching_areas(files, configured_areas(earlier)))
+        risk_requires_audit = risk_requires_audit or independent_audit_required(earlier, earlier_risk)
+        risk = max(risk, earlier_risk, key=RISK_ORDER.__getitem__)
     profiles = select_profiles(config, risk, areas)
     commands = command_profiles(config)
     map_sections = unique_strings([section for area in areas for section in area.get("map_sections", [])])
@@ -527,7 +577,6 @@ def packet(
     selected_modules = project_modules(config)
     if visual and "visuals" not in selected_modules:
         raise QualityError("--visual requires the visuals instruction module; upgrade with --modules to enable it")
-    risk_requires_audit = independent_audit_required(config, risk)
     required = risk_requires_audit or visual
     if not required and not force:
         threshold = audit_threshold(config)
@@ -538,7 +587,7 @@ def packet(
         )
     visual_policy: dict[str, Any] | None = None
     if "visuals" in selected_modules:
-        source, policy_text = project_visual_policy(root)
+        source, policy_text = project_visual_policy(root, commit)
         visual_policy = {
             "source": source,
             "available": bool(policy_text),
@@ -590,13 +639,12 @@ def packet(
     }
 
 
-def project_visual_policy(root: Path) -> tuple[str, str]:
-    path = root / VISUALS_FILE
-    if path.is_file():
-        return VISUALS_FILE, path.read_text(encoding="utf-8")
+def project_visual_policy(root: Path, commit: str | None) -> tuple[str, str]:
+    text = file_at(root, commit, VISUALS_FILE)
+    if text is not None:
+        return VISUALS_FILE, text
     # Projects adopted before the baseline moved out of AGENTS.md still carry it inline.
-    agents = root / "AGENTS.md"
-    block = managed_block(agents.read_text(encoding="utf-8")) if agents.is_file() else None
+    block = managed_block(file_at(root, commit, "AGENTS.md") or "")
     if block is None or VISUALS_HEADING not in block:
         return VISUALS_FILE, ""
     text = block[block.index(VISUALS_HEADING):].removesuffix(MANAGED_END)
@@ -666,9 +714,17 @@ def schema_errors(value: Any, schema: dict[str, Any], where: str = "result") -> 
     return errors
 
 
+PROFILE_RUNNERS = {"quality", "quality.py", "quality-code", "quality_code.py"}
+
+
+def runs_profile(command: list[str], profile: str) -> bool:
+    return (command[-2:] == ["verify", profile] and not checks_nothing(command)
+            and any(Path(part).name in PROFILE_RUNNERS for part in command[:-2]))
+
+
 def ran_and_passed(checks: list[dict[str, Any]], profile: str, commands: list[list[str]]) -> bool:
     passed = [check["command"] for check in checks if check["status"] == "pass" and check["exit_code"] == 0]
-    if any(command[-2:] == ["verify", profile] for command in passed):
+    if any(runs_profile(command, profile) for command in passed):
         return True
     return all(command in passed for command in commands)
 
@@ -1255,12 +1311,14 @@ def migrate_project_policy(name: str, text: str) -> str:
 def visuals_change(root: Path, rendered: dict[str, str]) -> dict[str, str | None]:
     """Plan the on-demand visual baseline without overwriting an unrelated file."""
     path = root / VISUALS_FILE
-    if path.is_symlink():
-        raise QualityError(f"{path} is a symlink; resolve this collision before upgrade")
-    existing = path.read_text(encoding="utf-8") if path.is_file() else None
-    if existing is not None and not existing.startswith(VISUALS_HEADING):
-        raise QualityError(f"{path} is not managed by quality-code; resolve this collision before upgrade")
     if VISUALS_FILE in rendered:
+        check_managed_path(path)
+    elif path.is_symlink() or not path.is_file():
+        return {}
+    existing = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+    if VISUALS_FILE in rendered:
+        if existing is not None and not existing.startswith(VISUALS_HEADING):
+            raise QualityError(f"{path} is not managed by quality-code; resolve this collision before upgrade")
         return {VISUALS_FILE: rendered[VISUALS_FILE]}
     record = read_policy_record(root) or {}
     # Remove the file with its module, but only while it is still exactly ours.
@@ -1291,6 +1349,7 @@ def plan_upgrade(master: Path, root: Path, modules_arg: str | None) -> dict[str,
     if license_path.exists() and existing(".quality/LICENSE").strip() != rendered[".quality/LICENSE"].strip():
         raise QualityError(f"{license_path} contains an unrelated notice; resolve this collision before upgrade")
     preflight_wrapper(root, rendered["quality"])
+    check_policy_record(root)
 
     map_text = merge_project_map(migrate_project_policy("MAP.md", existing("MAP.md")), rendered["MAP.md"],
                                  required_map_sections, map_limit)
@@ -1311,6 +1370,11 @@ def plan_upgrade(master: Path, root: Path, modules_arg: str | None) -> dict[str,
         "quality": rendered["quality"],
     }
     planned = {name: text if text is None else normalized(text) for name, text in planned.items()}
+    for name in ("AGENTS.md", "CLAUDE.md", "MAP.md", "TESTING.md", ".quality/quality.toml"):
+        path = root / name
+        raw = path.read_bytes() if path.is_file() else b""
+        if b"\r\n" in raw and raw.count(b"\n") == raw.count(b"\r\n"):
+            planned[name] = (planned[name] or "").replace("\n", "\r\n")  # Keep the project's line endings.
     # Generated copies must stay byte-identical to their source.
     planned[".quality/quality.py"] = (master / "scripts/quality_code.py").read_text(encoding="utf-8")
     planned[".quality/audit-result.schema.json"] = (
@@ -1361,7 +1425,7 @@ def upgrade(root_arg: str, dry_run: bool, modules_arg: str | None = None, *, inc
             path.unlink()
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="")
         if change["path"] in EXECUTABLE_FILES:
             path.chmod(path.stat().st_mode | 0o111)
     validate(root, load_config(root))

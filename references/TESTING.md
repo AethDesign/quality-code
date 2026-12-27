@@ -41,6 +41,7 @@ Use the highest applicable level. When uncertain between two, use the higher unt
 - **Bug fixes need a regression test** unless automation is technically impossible. Then record the manual procedure, reason, owner and residual risk.
 - **Never rerun a flaky test until it passes.** A flaky required test makes the audit `BLOCKED` or `FAIL` according to its product impact. Quarantine needs an owner, reason, replacement coverage and expiry date.
 - **Default verification is deterministic and offline.** Live providers, production services, credentials, hardware, signing, notarization, purchases and destructive environments need explicit authorization and separate evidence.
+- **Look beyond function.** Where the change can affect them, examine performance and resource use, recovery, accessibility and keyboard use, and platform, browser, locale, time zone and data compatibility.
 - **Formatting preferences are not findings** unless they affect correctness, maintainability, accessibility or an enforced project rule.
 
 ## Entry and exit

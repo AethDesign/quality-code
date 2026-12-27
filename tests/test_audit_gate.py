@@ -109,6 +109,29 @@ class ScopeTests(GateCase):
         self.assertIn("AGENTS.md", packet["changed_files"])
         subprocess.run(packet["diff_commands"][0], cwd=self.root, capture_output=True, check=True)
 
+    def test_the_reviewed_commit_and_its_base_decide_the_gate(self):
+        config = self.root / ".quality/quality.toml"
+        strict = config.read_text()
+        relaxed = strict.replace('risk = "critical"', 'risk = "low"')
+        self.assertNotEqual(relaxed, strict)
+        self.write("src/auth/session.py", "after\n")
+        candidate = self.commit()
+        config.write_text(relaxed)
+        self.assertEqual(self.packet("--base", self.base, "--candidate", candidate)["risk"], "critical")
+        self.commit("relax later")
+        self.assertEqual(self.packet("--base", self.base, "--candidate", candidate)["risk"], "critical")
+        # Relaxing the route in the same change does not lower that change's own gate.
+        packet = self.packet("--base", self.base)
+        self.assertEqual((packet["risk"], packet["independent_audit_required"]), ("critical", True))
+
+    def test_candidate_without_committed_rules_needs_a_provisional_packet(self):
+        self.git("rm", "--quiet", "--cached", ".quality/quality.toml")
+        self.write(".gitignore", ".quality/quality.toml\n")
+        self.write("src/auth/session.py", "after\n")
+        self.commit()
+        self.assertIn("--working-tree", self.local("audit-packet", "--criteria", "x", "--base", self.base, expected=2))
+        self.assertEqual(self.packet("--base", self.base, "--working-tree")["risk"], "critical")
+
     def test_moving_a_file_out_of_a_risky_area_keeps_its_risk(self):
         self.git("mv", "src/auth/session.py", "src/view.py")
         self.commit("move")
@@ -227,6 +250,22 @@ class WarningTests(GateCase):
         self.real_checks()
         self.assertEqual(self.validate(), [])
 
+    def test_only_a_real_profile_run_counts(self):
+        for command in (["./quality", "verify", "full"], ["python3", "-B", ".quality/quality.py", "verify", "full"],
+                        ["/usr/local/bin/quality-code", "--project", ".", "verify", "full"]):
+            self.assertTrue(engine.runs_profile(command, "full"), command)
+        for command in (["echo", "verify", "full"], ["echo", "./quality", "verify", "full"], ["verify", "full"],
+                        ["./quality", "verify", "fast"]):
+            self.assertFalse(engine.runs_profile(command, "full"), command)
+
+    def test_reversed_block_markers_are_an_error(self):
+        self.init()
+        agents = self.root / "AGENTS.md"
+        text = agents.read_text()
+        agents.write_text(text.replace(engine.MANAGED_START, "@@").replace(engine.MANAGED_END, engine.MANAGED_START)
+                          .replace("@@", engine.MANAGED_END))
+        self.assertIn("out of order", self.local("validate", expected=2))
+
     def test_trivial_commands_are_recognised(self):
         for command in (["true"], ["/usr/bin/true"], ["echo", "ok"], ["git", "diff", "--check"], ["git", "-C", ".", "diff", "--check"]):
             self.assertTrue(engine.checks_nothing(command), command)
@@ -246,6 +285,8 @@ class WarningTests(GateCase):
         self.run_cli("upgrade", str(self.root))
         self.assertEqual(self.validate(), [])
         self.assertIn("Local rule outside the block.", agents.read_text())
+        visuals.write_bytes(b"\xff not text")
+        self.assertIn("was edited", self.validate()[0])
         visuals.unlink()
         self.assertIn("missing", self.validate()[0])
 
@@ -293,16 +334,73 @@ class UpgradePreviewTests(GateCase):
     def test_preview_reports_collisions_that_would_stop_the_upgrade(self):
         self.init()
         for name, text in (("quality", "my executable\n"), (".quality/LICENSE", "another notice\n"),
-                           (engine.VISUALS_FILE, "my design notes\n")):
+                           (engine.VISUALS_FILE, "my design notes\n"), (engine.VISUALS_FILE, "\udcff"),
+                           (engine.POLICY_RECORD, '{"rules": "ours"}\n'), (engine.POLICY_RECORD, "not json")):
             with self.subTest(name=name):
                 path = self.root / name
                 original = path.read_bytes()
-                path.write_text(text)
+                path.write_text(text, errors="surrogateescape")
                 before = self.files()
                 for args in (("upgrade", "--dry-run", str(self.root)), ("upgrade", str(self.root))):
                     self.run_cli(*args, expected=2)
                     self.assertEqual(self.files(), before)
                 path.write_bytes(original)
+
+    def test_upgrade_never_follows_links_or_replaces_folders(self):
+        self.init()
+        target = self.outside / "elsewhere.json"
+        for name in (engine.VISUALS_FILE, engine.POLICY_RECORD):
+            path = self.root / name
+            original = path.read_bytes()
+            for kind in ("link", "dangling link", "folder"):
+                with self.subTest(name=name, kind=kind):
+                    path.unlink()
+                    if kind == "link":
+                        target.write_bytes(original)
+                    if kind == "folder":
+                        path.mkdir()
+                    else:
+                        path.symlink_to(target)
+                    (self.root / "AGENTS.md").write_text((self.root / "AGENTS.md").read_text().replace("Never invent", "Stale"))
+                    before = self.files()
+                    for args in (("--dry-run",), ()):
+                        self.assertIn("not an ordinary file", self.run_cli("upgrade", *args, str(self.root), expected=2))
+                    self.assertEqual(self.files(), before)
+                    self.assertEqual(target.exists(), kind == "link")
+                    path.rmdir() if kind == "folder" else path.unlink()
+                    target.unlink(missing_ok=True)
+                    path.write_bytes(original)
+
+    def test_adoption_refuses_files_at_the_new_managed_paths(self):
+        for name in (engine.VISUALS_FILE, engine.POLICY_RECORD):
+            with self.subTest(name=name):
+                path = self.write(name, "ours\n")
+                self.assertIn("already exists", self.run_cli("adopt", str(self.root), expected=2))
+                self.assertEqual((path.read_text(), (self.root / "AGENTS.md").exists()), ("ours\n", False))
+                path.unlink()
+
+    def test_a_code_only_project_may_keep_its_own_visual_notes(self):
+        self.init("--modules", "code")
+        notes = self.write(engine.VISUALS_FILE, "our notes\n")
+        self.assertTrue(self.preview()["up_to_date"])
+        self.run_cli("upgrade", str(self.root))
+        self.assertEqual(notes.read_text(), "our notes\n")
+
+    def test_line_endings_survive_and_the_record_follows_the_block(self):
+        self.init()
+        crlf = lambda name: (self.root / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        for name in ("MAP.md", "AGENTS.md"):
+            (self.root / name).write_bytes(crlf(name))
+        self.assertTrue(self.preview()["up_to_date"])
+        agents = self.root / "AGENTS.md"
+        agents.write_bytes(agents.read_bytes().replace(b"Never invent test results", b"Stale"))
+        record = self.root / engine.POLICY_RECORD
+        original = record.read_text()
+        record.write_text(engine.policy_record("older block", None))
+        self.assertEqual({change["path"] for change in self.preview()["changes"]}, {"AGENTS.md", engine.POLICY_RECORD})
+        self.run_cli("upgrade", str(self.root))
+        self.assertEqual(agents.read_bytes(), crlf("AGENTS.md"))
+        self.assertEqual(record.read_text(), original)
 
     def test_removing_visuals_deletes_only_an_unedited_managed_file(self):
         self.init()
