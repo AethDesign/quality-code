@@ -6,9 +6,11 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 
 GLOBAL_START = "<!-- quality-code-global:start -->"
@@ -108,15 +110,34 @@ def merged_global(path: Path, delegation: str, modules: list[str] | None = None)
 
 def install_skill(source: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
-    # Only ship the audited runtime distribution, never checkout history or local state.
-    for name in ("LICENSE", "SKILL.md", "agents", "assets", "references", "scripts"):
-        item = source / name
-        target = destination / name
-        if item.is_dir():
-            shutil.copytree(item, target, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
-        else:
-            shutil.copy2(item, target)
+    # Copy everything first, then swap files in one by one. An interruption leaves
+    # each installed file either old or new, never half written.
+    with tempfile.TemporaryDirectory(prefix=".quality-code-", dir=destination.parent) as temporary:
+        staged = Path(temporary) / "skill"
+        staged.mkdir()
+        # Only ship the audited runtime distribution, never checkout history or local state.
+        for name in ("LICENSE", "SKILL.md", "agents", "assets", "references", "scripts"):
+            item = source / name
+            if item.is_dir():
+                shutil.copytree(item, staged / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+            else:
+                shutil.copy2(item, staged / name)
+        for item in sorted(path for path in staged.rglob("*") if path.is_file()):
+            target = destination / item.relative_to(staged)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(item, target)
+
+
+def replace_text(path: Path, content: str) -> None:
+    """Finish a complete copy before replacing the file, so a full disk cannot cut it short."""
+    target = path.resolve()  # A linked dotfile stays a link.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".quality-code-", dir=target.parent) as temporary:
+        staged = Path(temporary) / target.name
+        if target.is_file():
+            shutil.copy2(target, staged)  # Keep the file's permissions.
+        staged.write_text(content, encoding="utf-8")
+        os.replace(staged, target)
 
 
 def update_claude_settings(path: Path) -> None:
@@ -135,8 +156,7 @@ def update_claude_settings(path: Path) -> None:
     if overrides.get("audit-code-change") == "name-only":
         return  # Nothing to change, so leave the user's file and its formatting alone.
     overrides["audit-code-change"] = "name-only"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    replace_text(path, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
 
 
 def install_launcher(source: Path, destination: Path) -> None:
@@ -169,8 +189,8 @@ def main() -> int:
                             (args.home / ".codex/AGENTS.md", args.home / ".claude/CLAUDE.md")]
         # Preflight both global files before either is written.
         for path, content in globals_to_write:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            if not path.is_file() or path.read_text(encoding="utf-8") != content:
+                replace_text(path, content)
         install_skill(master, args.home / ".codex" / "skills" / "audit-code-change")
         install_skill(master, args.home / ".claude" / "skills" / "audit-code-change")
         update_claude_settings(args.home / ".claude" / "settings.json")

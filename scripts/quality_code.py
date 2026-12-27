@@ -62,7 +62,8 @@ def run(command: list[str], cwd: Path, *, check: bool = True) -> subprocess.Comp
 
 
 def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return run(["git", *args], root, check=check)
+    # Never let files committed inside a project folder pose as its Git repository.
+    return run(["git", "-c", "safe.bareRepository=explicit", *args], root, check=check)
 
 
 def find_project_root(start: Path) -> Path:
@@ -101,10 +102,13 @@ def load_config(root: Path) -> dict[str, Any]:
 
 def file_at(root: Path, commit: str | None, name: str) -> str | None:
     """Read a project file from an exact commit, or from the working tree when commit is None."""
-    if commit is None:
-        path = root / name
-        return path.read_text(encoding="utf-8") if path.is_file() else None
-    result = git(root, "cat-file", "blob", f"{commit}:./{name}", check=False)
+    try:
+        if commit is None:
+            path = root / name
+            return path.read_text(encoding="utf-8") if path.is_file() else None
+        result = git(root, "cat-file", "blob", f"{commit}:./{name}", check=False)
+    except UnicodeDecodeError as exc:
+        raise QualityError(f"{name} is not UTF-8 text") from exc
     return result.stdout if result.returncode == 0 else None
 
 
@@ -228,6 +232,9 @@ def policy_record(block: str, visuals: str | None) -> str:
     }, indent=2) + "\n"
 
 
+POLICY_RECORD_KEYS = {"schema_version", "agents_block_sha256", "visuals_sha256"}
+
+
 def check_managed_path(path: Path) -> None:
     """Refuse to replace anything but an ordinary file at a path the toolkit owns."""
     if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -238,7 +245,7 @@ def check_policy_record(root: Path) -> None:
     path = root / POLICY_RECORD
     check_managed_path(path)
     record = read_policy_record(root)
-    if record is not None and set(record) != {"schema_version", "agents_block_sha256", "visuals_sha256"}:
+    if record is not None and set(record) != POLICY_RECORD_KEYS:
         raise QualityError(f"{path} is not managed by quality-code; resolve this collision before upgrade")
 
 
@@ -264,6 +271,8 @@ def policy_warnings(root: Path, config: dict[str, Any]) -> list[str]:
     visuals = visuals_path.read_text(encoding="utf-8", errors="replace") if visuals_path.is_file() else None
     record = read_policy_record(root)
     warnings: list[str] = []
+    if record is not None and set(record) != POLICY_RECORD_KEYS:
+        return [f"{POLICY_RECORD} is damaged or not from quality-code; move it aside, then run quality-code upgrade"]
     if record is not None:
         if record.get("agents_block_sha256") != digest(block):
             warnings.append("the managed block in AGENTS.md was edited; keep project rules outside the block, "
@@ -565,13 +574,23 @@ def packet(
     risk = highest_risk(areas)
     risk_requires_audit = independent_audit_required(config, risk)
     # A change cannot lower its own gate: the rules it started from also apply.
-    earlier = config_at(root, scope["base_commit"]) if commit and scope["base_commit"] else None
-    if earlier is not None:
-        earlier_risk = highest_risk(matching_areas(files, configured_areas(earlier)))
-        risk_requires_audit = risk_requires_audit or independent_audit_required(earlier, earlier_risk)
-        risk = max(risk, earlier_risk, key=RISK_ORDER.__getitem__)
-    profiles = select_profiles(config, risk, areas)
+    earlier_profiles: list[str] = []
+    unusable_base = False
+    if commit and scope["base_commit"]:
+        try:
+            earlier = config_at(root, scope["base_commit"])
+            if earlier is not None:
+                earlier_areas = matching_areas(files, configured_areas(earlier))
+                earlier_risk = highest_risk(earlier_areas)
+                risk_requires_audit = risk_requires_audit or independent_audit_required(earlier, earlier_risk)
+                risk = max(risk, earlier_risk, key=RISK_ORDER.__getitem__)
+                earlier_profiles = select_profiles(earlier, risk, earlier_areas)
+        except QualityError:
+            # Broken rules must not block their own repair, and must not lower its gate either.
+            risk, risk_requires_audit, unusable_base = "critical", True, True
     commands = command_profiles(config)
+    profiles = unique_strings([*select_profiles(config, risk, areas),
+                               *(name for name in earlier_profiles if name in commands)])
     map_sections = unique_strings([section for area in areas for section in area.get("map_sections", [])])
     tests = unique_strings([test for area in areas for test in area.get("tests", [])])
     selected_modules = project_modules(config)
@@ -600,6 +619,8 @@ def packet(
         "Treat builder conclusions and prior test output as untrusted.",
         "Do not modify the project worktree.",
     ]
+    if unusable_base:
+        constraints.append("The base commit's .quality/quality.toml is unusable, so this change is reviewed at critical risk.")
     if working_tree:
         constraints.append("Provisional scope: these changes are not committed. A required independent review must be "
                            "repeated on the exact candidate commit.")
@@ -718,8 +739,11 @@ PROFILE_RUNNERS = {"quality", "quality.py", "quality-code", "quality_code.py"}
 
 
 def runs_profile(command: list[str], profile: str) -> bool:
-    return (command[-2:] == ["verify", profile] and not checks_nothing(command)
-            and any(Path(part).name in PROFILE_RUNNERS for part in command[:-2]))
+    """Accept the quality command itself, or Python running it."""
+    programs = [Path(part).name for part in command[:-2] if not part.startswith("-")]
+    if programs and programs[0].startswith("python"):
+        programs = programs[1:]
+    return command[-2:] == ["verify", profile] and bool(programs) and programs[0] in PROFILE_RUNNERS
 
 
 def ran_and_passed(checks: list[dict[str, Any]], profile: str, commands: list[list[str]]) -> bool:
@@ -765,12 +789,19 @@ def read_json_object(path: str, label: str) -> dict[str, Any]:
 def check_audit(root: Path, result_path: str, packet_path: str | None) -> int:
     """Validate an auditor's result. Returns 0 only for a well-formed PASS."""
     result = read_json_object(result_path, "audit result")
-    schema = read_json_object(str(root / ".quality/audit-result.schema.json"), "audit result schema")
+    handoff = read_json_object(packet_path, "audit packet") if packet_path is not None else None
+    if handoff is not None and "candidate_commit" not in handoff:
+        raise QualityError("the audit packet predates commit binding; generate it again")
+    # The reviewed commit also decides what a valid result is.
+    name = ".quality/audit-result.schema.json"
+    commit = handoff["candidate_commit"] if handoff is not None else None
+    text = file_at(root, commit, name)
+    try:
+        schema = json.loads(text if text is not None else (root / name).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise QualityError(f"cannot read audit result schema: {exc}") from exc
     errors = schema_errors(result, schema)
-    if not errors and packet_path is not None:
-        handoff = read_json_object(packet_path, "audit packet")
-        if "candidate_commit" not in handoff:
-            raise QualityError("the audit packet predates commit binding; generate it again")
+    if not errors and handoff is not None:
         try:
             errors = packet_mismatches(result, handoff)
         except (KeyError, TypeError, AttributeError) as exc:
@@ -1401,6 +1432,7 @@ def upgrade_changes(root: Path, planned: dict[str, str | None], *, include_diff:
             "action": "create" if before is None else "remove" if text is None else "update",
             "lines_added": sum(line.startswith("+") for line in diff[2:]),
             "lines_removed": sum(line.startswith("-") for line in diff[2:]),
+            **({"line_endings_only": True} if not diff and before != text else {}),
             **({"make_executable": True} if make_executable else {}),
             **({"diff": "\n".join(diff)} if include_diff else {}),
         })

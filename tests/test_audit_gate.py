@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -124,6 +125,43 @@ class ScopeTests(GateCase):
         packet = self.packet("--base", self.base)
         self.assertEqual((packet["risk"], packet["independent_audit_required"]), ("critical", True))
 
+    def test_a_change_cannot_drop_its_own_required_profiles(self):
+        config = self.root / ".quality/quality.toml"
+        self.write("src/auth/session.py", "after\n")
+        before = self.packet("--base", self.base, "--candidate", self.commit())["required_profiles"]
+        text = re.sub(r'critical = \[[^\]]*\]', 'critical = ["fast"]', config.read_text())
+        config.write_text(re.sub(r"(?m)^required_profiles = .*$", "required_profiles = []", text))
+        self.assertIn('critical = ["fast"]', config.read_text())
+        packet = self.packet("--base", self.base, "--candidate", self.commit())
+        self.assertEqual(set(packet["required_profiles"]), {"fast", *before})
+        self.assertEqual(set(packet["commands"]), set(packet["required_profiles"]))
+
+    def test_repairing_unusable_rules_is_reviewed_at_critical_risk(self):
+        config = self.root / ".quality/quality.toml"
+        good = config.read_text()
+        for broken in ("not toml [", good.replace("independent_audit_min_risk", "audit_threshold"),
+                       good.replace('risk = "critical"', 'risk = "extreme"')):
+            with self.subTest(broken=broken[:10]):
+                config.write_text(broken)
+                base = self.commit("break")
+                config.write_text(good)
+                self.commit("repair")
+                packet = self.packet("--base", base)
+                self.assertEqual((packet["risk"], packet["independent_audit_required"]), ("critical", True))
+                self.assertTrue(any("unusable" in line for line in packet["audit_constraints"]))
+
+    def test_visual_requirements_come_from_the_reviewed_commit(self):
+        visuals = self.root / engine.VISUALS_FILE
+        committed = visuals.read_text()
+        self.write("src/auth/session.py", "after\n")
+        candidate = self.commit()
+        visuals.write_text(engine.VISUALS_HEADING + "\n\nAnything goes.\n")
+        packet = self.packet("--base", self.base, "--candidate", candidate, "--visual")
+        self.assertEqual(packet["quality_modules"]["visual_policy"]["requirements"], committed)
+        visuals.write_bytes(b"\xff")
+        self.commit("not text")
+        self.assertIn("not UTF-8", self.local("audit-packet", "--criteria", "x", "--base", self.base, "--visual", expected=2))
+
     def test_candidate_without_committed_rules_needs_a_provisional_packet(self):
         self.git("rm", "--quiet", "--cached", ".quality/quality.toml")
         self.write(".gitignore", ".quality/quality.toml\n")
@@ -131,6 +169,19 @@ class ScopeTests(GateCase):
         self.commit()
         self.assertIn("--working-tree", self.local("audit-packet", "--criteria", "x", "--base", self.base, expected=2))
         self.assertEqual(self.packet("--base", self.base, "--working-tree")["risk"], "critical")
+
+    def test_a_project_folder_cannot_pose_as_its_own_repository(self):
+        # Git also treats a folder holding HEAD, config, objects and refs as a repository, and those can be committed.
+        self.write("src/auth/session.py", "after\n")
+        candidate = self.commit()
+        nested = self.root / "nested"
+        shutil.copytree(self.root / ".quality", nested / ".quality")
+        for name in ("HEAD", "objects", "refs"):
+            source = self.root / ".git" / name
+            (shutil.copytree if source.is_dir() else shutil.copy2)(source, nested / name)
+        (nested / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n")
+        self.run_cli("--project", str(nested), "audit-packet", "--criteria", "x", "--base", self.base,
+                     "--candidate", candidate, expected=2)
 
     def test_moving_a_file_out_of_a_risky_area_keeps_its_risk(self):
         self.git("mv", "src/auth/session.py", "src/view.py")
@@ -219,6 +270,18 @@ class VerdictTests(GateCase):
             with self.subTest(status=status):
                 self.check(self.result(checks=checks), 2)
 
+    def test_naming_a_profile_is_not_running_it(self):
+        for program in (["echo"], ["cat", "quality"]):
+            checks = [{**check, "command": [*program, *check["command"][-2:]]} for check in self.result()["checks"]]
+            self.assertIn("without a passing", self.check(self.result(checks=checks), 2))
+
+    def test_the_reviewed_commit_decides_what_a_valid_result_is(self):
+        schema = self.root / ".quality/audit-result.schema.json"
+        original = schema.read_text()
+        self.addCleanup(schema.write_text, original)
+        schema.write_text("{}")
+        self.check(self.result(findings=[self.finding("critical")]), 2)
+
     def test_uncommitted_scope_and_old_packets_cannot_clear_a_required_gate(self):
         provisional = {**self.handoff, "scope": "working_tree", "candidate_commit": None}
         value = self.result(scope={**self.result()["scope"], "candidate": None})
@@ -254,7 +317,7 @@ class WarningTests(GateCase):
         for command in (["./quality", "verify", "full"], ["python3", "-B", ".quality/quality.py", "verify", "full"],
                         ["/usr/local/bin/quality-code", "--project", ".", "verify", "full"]):
             self.assertTrue(engine.runs_profile(command, "full"), command)
-        for command in (["echo", "verify", "full"], ["echo", "./quality", "verify", "full"], ["verify", "full"],
+        for command in (["echo", "verify", "full"], ["cat", "quality", "verify", "full"], ["python3", "verify", "full"], ["echo", "./quality", "verify", "full"], ["verify", "full"],
                         ["./quality", "verify", "fast"]):
             self.assertFalse(engine.runs_profile(command, "full"), command)
 
@@ -299,6 +362,8 @@ class WarningTests(GateCase):
         (self.root / engine.POLICY_RECORD).write_text(
             engine.policy_record(block, (self.root / engine.VISUALS_FILE).read_text()))
         self.assertIn("differs from the installed standard", self.validate()[0])
+        (self.root / engine.POLICY_RECORD).write_text("<<<<<<< conflict")
+        self.assertIn("move it aside", self.validate()[0])
         (self.root / engine.POLICY_RECORD).unlink()
         self.assertEqual(len(self.validate()), 1)
         local_copy = subprocess.run([sys.executable, "-B", str(self.root / ".quality/quality.py"), "--project", str(self.root), "validate"],
@@ -392,6 +457,10 @@ class UpgradePreviewTests(GateCase):
         for name in ("MAP.md", "AGENTS.md"):
             (self.root / name).write_bytes(crlf(name))
         self.assertTrue(self.preview()["up_to_date"])
+        guide = self.root / "MAP.md"
+        guide.write_bytes(guide.read_bytes().replace(b"\r\n", b"\n", 1))
+        self.assertEqual([(change["path"], change["line_endings_only"]) for change in self.preview()["changes"]], [("MAP.md", True)])
+        guide.write_bytes(crlf("MAP.md"))
         agents = self.root / "AGENTS.md"
         agents.write_bytes(agents.read_bytes().replace(b"Never invent test results", b"Stale"))
         record = self.root / engine.POLICY_RECORD

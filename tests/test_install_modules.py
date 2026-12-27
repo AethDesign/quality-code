@@ -1,10 +1,13 @@
 from __future__ import annotations
 import importlib.util
+import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('modular_installer', ROOT / 'scripts/install.py')
@@ -45,6 +48,51 @@ class InstallerModuleTests(unittest.TestCase):
             path.write_text(compact)
             installer.update_claude_settings(path)
             self.assertEqual(path.read_text(), compact)
+
+    def test_a_failed_write_leaves_personal_instructions_whole(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve() / 'home'
+            personal = home / '.claude/CLAUDE.md'
+            personal.parent.mkdir(parents=True)
+            text = 'My own rule.\n' * 30_000
+            personal.write_text(text)
+            result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/install.py'), '--home', str(home)],
+                                    capture_output=True, text=True,
+                                    preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (100_000, 100_000)))
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(personal.read_text(), text)
+            self.assertEqual([path.name for path in personal.parent.iterdir()], ['CLAUDE.md'])
+
+    def test_replacing_a_file_keeps_its_link_and_permissions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target, link = Path(temp) / 'dotfiles.md', Path(temp) / 'CLAUDE.md'
+            target.write_text('old')
+            target.chmod(0o600)
+            link.symlink_to(target)
+            installer.replace_text(link, 'new')
+            self.assertEqual((link.is_symlink(), target.read_text(), target.stat().st_mode & 0o777), (True, 'new', 0o600))
+
+    def test_an_interrupted_skill_copy_leaves_no_partial_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            skill = Path(temp) / 'skills/audit-code-change'
+            installer.install_skill(ROOT, skill)
+            old = skill / 'SKILL.md'
+            old.write_text('earlier version')
+            with mock.patch.object(installer.shutil, 'copy2', side_effect=OSError('disk full')):
+                with self.assertRaisesRegex(OSError, 'disk full'):
+                    installer.install_skill(ROOT, skill)
+            self.assertEqual(old.read_text(), 'earlier version')
+            real = os.replace
+            def interrupted(source, target):
+                if Path(target).name == 'install.py':
+                    raise OSError('interrupted')
+                real(source, target)
+            with mock.patch.object(installer.os, 'replace', interrupted), self.assertRaisesRegex(OSError, 'interrupted'):
+                installer.install_skill(ROOT, skill)
+            for path in skill.rglob('*'):
+                if path.is_file():
+                    self.assertEqual(path.read_bytes(), (ROOT / path.relative_to(skill)).read_bytes(), path)
+            self.assertEqual([path.name for path in skill.parent.iterdir()], [skill.name])
 
     def test_invalid_installer_selection_is_clean_and_does_not_write(self):
         with tempfile.TemporaryDirectory() as temp:
