@@ -94,6 +94,17 @@ class InstallerModuleTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), (ROOT / path.relative_to(skill)).read_bytes(), path)
             self.assertEqual([path.name for path in skill.parent.iterdir()], [skill.name])
 
+    def test_a_linked_skill_folder_is_staged_on_its_own_volume(self):
+        with tempfile.TemporaryDirectory() as temp:
+            real, link = Path(temp).resolve() / 'volume/audit-code-change', Path(temp) / 'skills/audit-code-change'
+            real.mkdir(parents=True)
+            link.parent.mkdir()
+            link.symlink_to(real)
+            with mock.patch.object(installer.tempfile, 'TemporaryDirectory', wraps=tempfile.TemporaryDirectory) as staging:
+                installer.install_skill(ROOT, link)
+            self.assertEqual(staging.call_args.kwargs['dir'], real.parent)
+            self.assertTrue(link.is_symlink() and (real / 'SKILL.md').is_file())
+
     def test_invalid_installer_selection_is_clean_and_does_not_write(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / 'home'

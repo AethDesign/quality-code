@@ -140,7 +140,9 @@ class ScopeTests(GateCase):
         config = self.root / ".quality/quality.toml"
         good = config.read_text()
         for broken in ("not toml [", good.replace("independent_audit_min_risk", "audit_threshold"),
+                       good.replace("required_profiles_by_risk", "profiles"), good.replace(", normal = [", ", other = ["),
                        good.replace('risk = "critical"', 'risk = "extreme"')):
+            self.assertNotEqual(broken, good)
             with self.subTest(broken=broken[:10]):
                 config.write_text(broken)
                 base = self.commit("break")
@@ -281,6 +283,9 @@ class VerdictTests(GateCase):
         self.addCleanup(schema.write_text, original)
         schema.write_text("{}")
         self.check(self.result(findings=[self.finding("critical")]), 2)
+        self.assertIn("not in this repository", self.check(self.result(), 2, handoff={**self.handoff, "candidate_commit": "0" * 40}))
+        schema.write_text("[]")
+        self.assertIn("JSON object", self.check(self.result(), 2, packet=False))
 
     def test_uncommitted_scope_and_old_packets_cannot_clear_a_required_gate(self):
         provisional = {**self.handoff, "scope": "working_tree", "candidate_commit": None}

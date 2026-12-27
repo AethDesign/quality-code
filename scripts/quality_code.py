@@ -585,7 +585,7 @@ def packet(
                 risk_requires_audit = risk_requires_audit or independent_audit_required(earlier, earlier_risk)
                 risk = max(risk, earlier_risk, key=RISK_ORDER.__getitem__)
                 earlier_profiles = select_profiles(earlier, risk, earlier_areas)
-        except QualityError:
+        except (QualityError, KeyError, TypeError, AttributeError):
             # Broken rules must not block their own repair, and must not lower its gate either.
             risk, risk_requires_audit, unusable_base = "critical", True, True
     commands = command_profiles(config)
@@ -620,7 +620,8 @@ def packet(
         "Do not modify the project worktree.",
     ]
     if unusable_base:
-        constraints.append("The base commit's .quality/quality.toml is unusable, so this change is reviewed at critical risk.")
+        constraints.append("The base commit's .quality/quality.toml is unusable, so this change is reviewed at critical risk. "
+                           "Which checks it required is unknown; judge whether required_profiles is enough.")
     if working_tree:
         constraints.append("Provisional scope: these changes are not committed. A required independent review must be "
                            "repeated on the exact candidate commit.")
@@ -795,11 +796,15 @@ def check_audit(root: Path, result_path: str, packet_path: str | None) -> int:
     # The reviewed commit also decides what a valid result is.
     name = ".quality/audit-result.schema.json"
     commit = handoff["candidate_commit"] if handoff is not None else None
+    if commit is not None and commit_id(root, str(commit)) is None:
+        raise QualityError("the packet's candidate_commit is not in this repository")
     text = file_at(root, commit, name)
     try:
         schema = json.loads(text if text is not None else (root / name).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise QualityError(f"cannot read audit result schema: {exc}") from exc
+    if not isinstance(schema, dict):
+        raise QualityError("audit result schema must be a JSON object")
     errors = schema_errors(result, schema)
     if not errors and handoff is not None:
         try:

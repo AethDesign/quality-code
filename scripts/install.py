@@ -110,6 +110,7 @@ def merged_global(path: Path, delegation: str, modules: list[str] | None = None)
 
 def install_skill(source: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
+    destination = destination.resolve()  # A linked folder may be on another volume; stage next to the real one.
     # Copy everything first, then swap files in one by one. An interruption leaves
     # each installed file either old or new, never half written.
     with tempfile.TemporaryDirectory(prefix=".quality-code-", dir=destination.parent) as temporary:
