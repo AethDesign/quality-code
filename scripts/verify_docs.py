@@ -17,12 +17,7 @@ EDITORIAL = {
     "docs/DELEGATION.md", "docs/DELEGATION_ROUTING.md", "docs/GETTING_STARTED.md",
     "docs/MODULES.md", "docs/PUBLIC_EDITION.md", "docs/VISUAL_REMAKE_REVIEW.md",
     "docs/VISUAL_SOURCES.md",
-    "benchmarks/serviceflow-mvp-2026-10/README.md",
-    "benchmarks/serviceflow-mvp-2026-10/RESULTS.md",
-    "benchmarks/serviceflow-visual-baseline-2026-10/README.md",
     "docs/index.html",
-    "docs/benchmarks/serviceflow-mvp-2026-10/index.html",
-    "docs/benchmarks/serviceflow-visual-baseline-2026-10/index.html",
 }
 REGULAR = {"100644"}
 PROSE_TAGS = {"strong", "em", "b", "i"}
@@ -251,7 +246,7 @@ def main():
         for error in result:
             print(error)
         return 1
-    print("docs" if args.ci else "PASS: editorial diff and local links verified without benchmark fixtures")
+    print("docs" if args.ci else "PASS: editorial diff and local links verified")
     return 0
 
 

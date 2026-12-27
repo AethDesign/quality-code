@@ -41,6 +41,6 @@ Quality Visuals is a practical starting point. AethDesign’s exploratory trials
 
 ## Research and public scope
 
-The [research index](docs/RESEARCH.md) holds the visual trials, delegation experiments, and historical Quality Swarms results. The [public edition policy](docs/PUBLIC_EDITION.md) explains what AethDesign publishes and which studio guidance it maintains separately.
+The visual trials, delegation experiments and historical Quality Swarms results are in the separate [quality-code-benchmarks](https://github.com/AethDesign/quality-code-benchmarks) repository. The [research page](docs/RESEARCH.md) summarizes what they showed. The [public edition policy](docs/PUBLIC_EDITION.md) explains what AethDesign publishes and which studio guidance it maintains separately.
 
 [Contribute](CONTRIBUTING.md) · [Report a security issue](SECURITY.md) · [MIT license](LICENSE) · [AethDesign studio](https://www.aethdesign.com/)

@@ -71,4 +71,4 @@ Before designing, building or reviewing visible work, read the full baseline in 
 
 ## Editorial changes in this repository
 
-For an isolated editorial change, stage the complete intended diff and run `./quality verify docs` before choosing the verification lane. A passing check qualifies the staged copy-only change for focused verification and inspection of visible changes. This exception covers only the explicitly allowed copy and gallery surfaces proven by the checker. A failure, unknown scope, or change to benchmark behavior, data, assets, tooling, policy, or CI keeps the regular path-based risk and independent gate.
+For an isolated editorial change, stage the complete intended diff and run `./quality verify docs` before choosing the verification lane. A passing check qualifies the staged copy-only change for focused verification and inspection of visible changes. This exception covers only the explicitly allowed copy surfaces proven by the checker. A failure, unknown scope, or change to behavior, data, assets, tooling, policy, or CI keeps the regular path-based risk and independent gate.

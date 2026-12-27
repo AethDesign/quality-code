@@ -1,10 +1,10 @@
 # Quality Code project map
 
-Last verified: 2026-10-14
+Last verified: 2026-12-27
 
 ## Product boundary
 
-A Python bootstrap/verification toolkit and two composable public AethDesign standards: Code and Visuals. Quality Swarms is maintained separately. Canonical policy fragments: `assets/modules/`; `assets/project/AGENTS.md` is their generated full composition. `scripts/build_standard_packs.py` produces deterministic instruction-only ZIPs in `docs/downloads/`. Canonical engine: `scripts/quality_code.py`; installer: `scripts/install.py`; templates: `assets/project/`. Public explanation: `README.md` and `docs/`; `docs/index.html` is the static branded reader edition. `benchmarks/landing-pages-2026-10/` owns a recorded native-agent pilot and offline instrumentation; `docs/benchmarks/` serves its frozen fictional portfolios. `benchmarks/client-pilot-round2-2026-10/` owns the new-client follow-up and isolated seeded-defect review; its published oracle is excluded from timed solver workspaces. `benchmarks/rich-client-pilot-2026-10/` owns the richer two-client cheaper-owner pilot, immutable evidence, MIME-corrected evaluator and independently classified corrections; matching `docs/benchmarks/` serves four frozen three-page client experiences. `benchmarks/portal-pilot-2026-10/` owns the paired local client portal protocol, corrected capability isolation, frozen source/captures, independently classified defects/corrections and native accounting. Its gallery serves screenshots; no Python backend is deployed. `benchmarks/portal-completion-round2-2026-10/` preserves the brand-grounded follow-up with gates inside the budget, capped/incomplete outcomes, qualified diagnostic probes and token uncertainty. `benchmarks/serviceflow-mvp-2026-10/` owns the uncapped matched ServiceFlow MVP experiment, portable instruments, scoped controller amendments and explicit source projections; its paired apps run locally and its public gallery serves frozen screenshots. No production service or customer data.
+A Python bootstrap/verification toolkit and two composable public AethDesign standards: Code and Visuals. Quality Swarms is maintained separately. Canonical policy fragments: `assets/modules/`; `assets/project/AGENTS.md` is their generated full composition. `scripts/build_standard_packs.py` produces deterministic instruction-only ZIPs in `docs/downloads/`. Canonical engine: `scripts/quality_code.py`; installer: `scripts/install.py`; templates: `assets/project/`. Public explanation: `README.md` and `docs/`; `docs/index.html` is the static branded reader edition. The benchmarks live in the separate `quality-code-benchmarks` repository; `docs/benchmarks/` keeps only redirects for published gallery links. No production service or customer data.
 
 ## Runtime flow
 
@@ -33,9 +33,9 @@ Verification runs configured executables with user permissions. No sandbox. Pres
 
 ## Verification
 
-`./quality validate` checks structure. `./quality verify full` runs offline stdlib unit/integration tests, distribution synchronization and documentation checks, and Git whitespace checks. Fast and changed profiles also run toolkit tests because the engine is small. Full/release use `scripts/check_serviceflow_regressions.py` to substitute a deterministic process-timeout check for one frozen timing test; frozen benchmark files stay unchanged. Release uses the full profile; it performs no remote writes.
+`./quality validate` checks structure. `./quality verify full` runs offline stdlib unit/integration tests, distribution synchronization and documentation checks, and Git whitespace checks. Fast runs parity plus the audit-gate, installer and pack tests. Changed runs the whole suite. Release uses the full profile; it performs no remote writes.
 
-For staged editorial changes, `./quality verify docs` uses Git metadata and selected copy only. Hosted CI uses the same eligibility check before any benchmark checkout. Use the scoped editorial exception in `AGENTS.md` only after the docs checker passes. The default path-based benchmark route remains high-risk. Mixed changes and unproven scope run the full matrix.
+For staged editorial changes, `./quality verify docs` uses Git metadata and selected copy only. Hosted CI uses the same eligibility check before the full matrix. Use the scoped editorial exception in `AGENTS.md` only after the docs checker passes. Mixed changes and unproven scope run the full matrix.
 
 ## Do not edit casually
 
@@ -44,7 +44,3 @@ Bootstrap, upgrade, installer, configuration defaults, agent policy, and CI affe
 ## Context routing
 
 `.quality/quality.toml` routes tooling and instructions to high risk and CI to critical risk. Default documentation is normal. Audit packets are temporary handoffs outside committed source.
-
-## ServiceFlow visual baseline follow-up
-
-`benchmarks/serviceflow-visual-baseline-2026-10/` owns sanitized method, UI-only source deltas, review summaries and offline publication checks. Its `docs/benchmarks/` gallery separates originals, first reported handoffs and final accepted results. Final status stays pending through supplemental content corrections and independent re-review. Different starting apps and one observation each prevent causal baseline, swarm or winner claims. Raw native sessions and runtime harness remain private; public hashes and projections are explicit.

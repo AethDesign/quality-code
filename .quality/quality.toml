@@ -10,10 +10,10 @@ independent_audit_min_risk = "high"
 required_profiles_by_risk = { low = ["fast"], normal = ["changed"], high = ["full"], critical = ["full", "release"] }
 [verify]
 docs = [["python3", "-B", "scripts/verify_docs.py"]]
-fast = [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"]]
+fast = [["python3", "-B", "-m", "unittest", "tests.test_audit_gate", "tests.test_install_modules", "tests.test_standard_packs"], ["python3", "-B", "scripts/check_repository.py"]]
 changed = [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"]]
-full = [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/landing-pages-2026-10", "-p", "test_telemetry.py", "-v"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/client-pilot-round2-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/rich-client-pilot-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "benchmarks/rich-client-pilot-2026-10/preview/tests.py"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/portal-pilot-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "benchmarks/portal-pilot-2026-10/preview/tests.py", "Contracts"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/portal-completion-round2-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "benchmarks/portal-completion-round2-2026-10/preview/tests.py", "Contracts"], ["python3", "-B", "scripts/check_serviceflow_regressions.py"], ["python3", "-B", "benchmarks/serviceflow-mvp-2026-10/preview/tests.py", "Contracts"], ["python3", "-B", "scripts/check_repository.py"], ["git", "diff", "--check"], ["python3", "-B", "benchmarks/serviceflow-visual-baseline-2026-10/check_publication.py"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/serviceflow-visual-baseline-2026-10", "-p", "test_*.py", "-v"]]
-release = [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/landing-pages-2026-10", "-p", "test_telemetry.py", "-v"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/client-pilot-round2-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/rich-client-pilot-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "benchmarks/rich-client-pilot-2026-10/preview/tests.py"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/portal-pilot-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "benchmarks/portal-pilot-2026-10/preview/tests.py", "Contracts"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/portal-completion-round2-2026-10", "-p", "test_*.py", "-v"], ["python3", "-B", "benchmarks/portal-completion-round2-2026-10/preview/tests.py", "Contracts"], ["python3", "-B", "scripts/check_serviceflow_regressions.py"], ["python3", "-B", "benchmarks/serviceflow-mvp-2026-10/preview/tests.py", "Contracts"], ["python3", "-B", "scripts/check_repository.py"], ["git", "diff", "--check"], ["python3", "-B", "benchmarks/serviceflow-visual-baseline-2026-10/check_publication.py"], ["python3", "-B", "-m", "unittest", "discover", "-s", "benchmarks/serviceflow-visual-baseline-2026-10", "-p", "test_*.py", "-v"]]
+full = [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"], ["python3", "-B", "scripts/check_repository.py"], ["git", "diff", "--check"]]
+release = [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"], ["python3", "-B", "scripts/check_repository.py"], ["git", "diff", "--check"]]
 [[areas]]
 name = "default"
 paths = ["**"]
@@ -36,11 +36,3 @@ risk = "critical"
 map_sections = ["Verification", "Security, privacy, and safety"]
 tests = ["tests/**"]
 required_profiles = ["full", "release"]
-
-[[areas]]
-name = "benchmark-integrity"
-paths = ["benchmarks/**", "docs/benchmarks/**"]
-risk = "high"
-map_sections = ["Security, privacy, and safety", "Verification"]
-tests = ["benchmarks/**/test_*.py"]
-required_profiles = ["full"]

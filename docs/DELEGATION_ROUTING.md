@@ -2,7 +2,7 @@
 
 This research note records the routing policy used at the time. AethDesign now maintains the Swarms instructions internally.
 
-The recorded adaptive run selected one fresh backend helper on `gpt-6.1-sol` at medium effort. Its primary and auditors used the same model at high effort. The supplied native catalogue also advertised the cheaper `gpt-6-luna`; the supplied price evidence distinguished their rates. The run did not record a rejected model override or a failed cheaper-model attempt. Actual routing and usage remain in the [unchanged measured case](../benchmarks/serviceflow-mvp-2026-10/RESULTS.md).
+The recorded adaptive run selected one fresh backend helper on `gpt-6.1-sol` at medium effort. Its primary and auditors used the same model at high effort. The supplied native catalogue also advertised the cheaper `gpt-6-luna`; the supplied price evidence distinguished their rates. The run did not record a rejected model override or a failed cheaper-model attempt. Actual routing and usage remain in the [unchanged measured case](https://github.com/AethDesign/quality-code-benchmarks/blob/main/benchmarks/serviceflow-mvp-2026-10/RESULTS.md).
 
 The builder's routing note grouped authentication, persistence, business rules, AI adapters and HTTP/mock tests under one backend owner. It justified the model as appropriate for a critical, coupled authentication/state outcome and explicitly declined the cheaper easier-task model for that boundary. Lowering effort did not change the model or its API price tier. This was an ownership/model-selection decision; no observed runtime prohibition explains it.
 

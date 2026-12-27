@@ -16,8 +16,8 @@ def load(name):
 
 docs = load("verify_docs")
 quality = load("quality_code")
-GALLERY = "docs/benchmarks/serviceflow-mvp-2026-10/index.html"
-HTML = '<main><h1>Title</h1><p>Before</p><div></div><a href="../../RESEARCH.md">Research</a><script>const active = 1;</script></main>'
+PAGE = "docs/index.html"
+HTML = '<main><h1>Title</h1><p>Before</p><div></div><a href="RESEARCH.md">Research</a><script>const active = 1;</script></main>'
 
 
 class EditorialVerificationTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class EditorialVerificationTests(unittest.TestCase):
         docs.git(self.repo, "config", "user.email", "fixture@example.invalid")
         self.write("README.md", "[Research](docs/RESEARCH.md)\n")
         self.write("docs/RESEARCH.md", "# Research\n")
-        self.write(GALLERY, HTML)
+        self.write(PAGE, HTML)
         docs.git(self.repo, "add", "--", "README.md", "docs")
         docs.git(self.repo, "commit", "--quiet", "-m", "fixture")
 
@@ -43,9 +43,9 @@ class EditorialVerificationTests(unittest.TestCase):
         self.write(relative, text)
         docs.git(self.repo, "add", "--", relative)
 
-    def test_docs_copy_and_gallery_notice_in_local_and_committed_routes(self):
+    def test_docs_copy_and_page_notice_in_local_and_committed_routes(self):
         self.stage("README.md", "Updated copy. [Research](docs/RESEARCH.md)\n")
-        self.stage(GALLERY, HTML.replace("<p>Before</p>", "<p><strong>Notice.</strong> New copy.</p>"))
+        self.stage(PAGE, HTML.replace("<p>Before</p>", "<p><strong>Notice.</strong> New copy.</p>"))
         self.assertEqual(docs.review(self.repo, "HEAD"), [])
         docs.git(self.repo, "commit", "--quiet", "-m", "editorial")
         self.assertEqual(docs.review(self.repo, "HEAD^", "HEAD"), [])
@@ -88,18 +88,18 @@ class EditorialVerificationTests(unittest.TestCase):
         self.stage("README.md", "[Link](javascript://example.invalid/payload)\n")
         self.assertEqual(docs.review(self.repo, "HEAD"), ["README.md: unsupported link scheme"])
 
-    def test_scope_expands_for_scripts_templates_links_and_benchmark_data(self):
+    def test_scope_expands_for_scripts_templates_links_and_other_files(self):
         for relative, value in (
-            (GALLERY, HTML.replace("active = 1", "active = 2")),
-            (GALLERY, HTML.replace("<div></div>", "<div/>")),
-            (GALLERY, HTML.replace("Before", "Before</strong>")),
-            (GALLERY, HTML.replace("<p>Before</p>", "<p>Before")),
-            (GALLERY, HTML.replace("<script>", "<p><script>").replace("</script>", "</script></p>")),
-            (GALLERY, HTML.replace('href="../../RESEARCH.md"', 'href="#other"')),
+            (PAGE, HTML.replace("active = 1", "active = 2")),
+            (PAGE, HTML.replace("<div></div>", "<div/>")),
+            (PAGE, HTML.replace("Before", "Before</strong>")),
+            (PAGE, HTML.replace("<p>Before</p>", "<p>Before")),
+            (PAGE, HTML.replace("<script>", "<p><script>").replace("</script>", "</script></p>")),
+            (PAGE, HTML.replace('href="RESEARCH.md"', 'href="#other"')),
             ("README.md", "---\nlayout: dynamic\n---\nChanged\n"),
             ("docs/RESEARCH.md", "--- \t\npermalink: /different-route/\n---\nChanged\n"),
             ("README.md", "{% include snippet.html %}\n"),
-            ("docs/benchmarks/serviceflow-mvp-2026-10/results.json", "{}"),
+            ("docs/benchmarks/serviceflow-mvp-2026-10/index.html", "<p>Moved</p>"),
             ("scripts/quality_code.py", "print('changed')\n"),
         ):
             with self.subTest(relative=relative, value=value):
@@ -132,13 +132,11 @@ class EditorialVerificationTests(unittest.TestCase):
             self.assertIsNone(docs.review(self.repo, "HEAD"))
         self.assertEqual(command.call_count, 2)
 
-    def test_default_benchmark_route_remains_high(self):
+    def test_workflow_changes_keep_the_critical_route_in_a_mixed_diff(self):
         areas = quality.configured_areas(quality.load_config(ROOT))
-        self.assertEqual(quality.highest_risk(quality.matching_areas([GALLERY], areas)), "high")
+        self.assertEqual(quality.highest_risk(quality.matching_areas([PAGE, "scripts/verify_docs.py"], areas)), "high")
         self.assertEqual(quality.highest_risk(quality.matching_areas(
-            [GALLERY, "docs/benchmarks/serviceflow-mvp-2026-10/results.json"], areas)), "high")
-        self.assertEqual(quality.highest_risk(quality.matching_areas(
-            [GALLERY, ".github/workflows/verify.yml"], areas)), "critical")
+            [PAGE, ".github/workflows/verify.yml"], areas)), "critical")
 
 
 if __name__ == "__main__":
