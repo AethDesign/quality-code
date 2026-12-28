@@ -1,0 +1,22 @@
+name: Verify toolkit on macOS
+# Separate from verify.yml: GitHub sometimes has no free Mac machine, and that must not fail a push.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: ./quality validate
+      - run: ./quality verify full

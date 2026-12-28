@@ -28,7 +28,7 @@ Offline by default. Python 3.11+ and Git required. Fixtures contain synthetic pr
 
 ## Non-functional coverage
 
-Preservation and fail-visible verification are covered. CI is configured for Python 3.11 to 3.15 on Ubuntu, and for 3.11 and 3.14 only on macOS; only the local platform is validated before publication. Performance, Windows wrappers, adversarial filesystem/symlink behavior, and concurrent writers are not characterized.
+Preservation and fail-visible verification are covered. CI is configured for Python 3.11 to 3.15 on Ubuntu for pushes to `main` and pull requests (documentation-only changes skip it), and for 3.11 and 3.14 on macOS once a week or when started by hand. GitHub disables the weekly run after 60 days without repository activity; someone then has to enable it again. Only the local platform is validated before publication. Performance, Windows wrappers, adversarial filesystem/symlink behavior, and concurrent writers are not characterized.
 
 ## Manual and release evidence
 
